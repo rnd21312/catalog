@@ -11,6 +11,7 @@ import Checkout from './components/Checkout.jsx'
 import Admin from './components/Admin.jsx'
 import Dock from './components/Dock.jsx'
 import Stickers from './components/Stickers.jsx'
+import { InstallGuide, useInstall } from './components/Install.jsx'
 import PrintSheet from './components/PrintSheet.jsx'
 import { Icon, Sheet, Toast } from './components/ui.jsx'
 
@@ -61,6 +62,7 @@ function Splash({ onDone, settings }) {
 export default function App() {
   const { products, orders, settings } = useCatalog()
   useTheme(settings)
+  const { canInstall, needsManual, install } = useInstall()
   const [route, setRoute] = useState(isAdminPath() ? 'admin' : 'shop')
   const [loading, setLoading] = useState(true)
   const [splash, setSplash] = useState(() => !sessionStorage.getItem(SPLASH_KEY))
@@ -248,6 +250,22 @@ export default function App() {
             <div className="topbar__title display">{settings.storeName}</div>
           )}
           <div className="topbar__side">
+            {canInstall && (
+              <button
+                className="iconbtn iconbtn--tint"
+                onClick={() => {
+                  if (needsManual) {
+                    setSheet('install')
+                    pushSheet()
+                  } else {
+                    install()
+                  }
+                }}
+                aria-label="نصب اپ روی گوشی"
+              >
+                <Icon name="save" size={19} />
+              </button>
+            )}
             <button className="iconbtn" onClick={openCart} aria-label="سبد سفارش">
               <Icon name="bag" size={20} />
               {badge > 0 && <span className="dot-badge num">{toFa(badge)}</span>}
@@ -298,6 +316,11 @@ export default function App() {
             settings={settings}
             qty={cart[current.id] || 0}
             onQty={setQty}
+            onOpenCart={() => {
+              // همان ورودی history نگه داشته می‌شود؛ فقط محتوای شیت عوض می‌شود
+              setOpenId(null)
+              setSheet('cart')
+            }}
             toast={toast}
           />
         )}
@@ -314,6 +337,10 @@ export default function App() {
           }}
           onCheckout={() => setSheet('checkout')}
         />
+      </Sheet>
+
+      <Sheet open={sheet === 'install'} onClose={closeSheet} title="نصب اپ">
+        <InstallGuide storeName={settings.storeName} />
       </Sheet>
 
       <Sheet open={sheet === 'checkout'} onClose={closeSheet} title="ثبت سفارش">

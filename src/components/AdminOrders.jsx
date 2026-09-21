@@ -58,15 +58,6 @@ function OrderDetail({ order, settings, onClose, toast }) {
               <Icon name="phone" size={15} />
               <span className="num">{toFa(order.customer.phone)}</span>
             </a>
-            <a
-              className="btn btn--light btn--sm"
-              href={`https://wa.me/98${order.customer.phone.slice(1)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="واتساپ مشتری"
-            >
-              <Icon name="chat" size={15} />
-            </a>
           </div>
         </div>
 

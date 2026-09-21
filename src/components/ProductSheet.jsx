@@ -5,14 +5,9 @@ import { Accordion, Icon, Img } from './ui.jsx'
 /* چیدمان «Blush product detail»:
    تصویر بزرگ → eyebrow صورتی → تیتر سریف + قیمت → توضیح →
    مشخصات → آکاردئون‌ها → نوار پایین: استپر + CTA تیره */
-export default function ProductSheet({ product, settings, qty, onQty, toast }) {
+export default function ProductSheet({ product, settings, qty, onQty, onOpenCart, toast }) {
   if (!product) return null
   const cat = CATEGORIES.find((c) => c.id === product.category)
-
-  const order = () => {
-    const text = `سلام 👋\nبرای این محصول درخواست سفارش دارم:\n\n• ${product.name}\n• ${product.pack}\n• ${price(product.price)} ${settings.currency}${product.priceUnit ? ` (${product.priceUnit})` : ''}`
-    window.open(`https://wa.me/${settings.whatsapp}?text=${encodeURIComponent(text)}`, '_blank', 'noopener')
-  }
 
   const share = async () => {
     const text = `${product.name} — ${price(product.price)} ${settings.currency}`
@@ -91,7 +86,7 @@ export default function ProductSheet({ product, settings, qty, onQty, toast }) {
         <div className="acc" data-stagger style={{ marginTop: 22 }}>
           <Accordion title="شرایط سفارش عمده">
             قیمت درج‌شده برای کل بسته است. حداقل سفارش یک بسته کامل از هر کد کالا. برای تیراژ بالاتر قیمت
-            توافقی است — در واتساپ پیام بدهید.
+            توافقی است — با شمارهٔ فروشگاه تماس بگیرید.
           </Accordion>
           <Accordion title="ارسال و تحویل">
             ارسال با باربری یا پست پیشتاز به سراسر کشور. هزینه ارسال در مقصد و بر عهده خریدار است. سفارش‌های
@@ -116,9 +111,9 @@ export default function ProductSheet({ product, settings, qty, onQty, toast }) {
                 <Icon name="plus" size={15} />
               </button>
             </div>
-            <button className="btn btn--dark" onClick={order}>
-              <Icon name="chat" size={17} />
-              ثبت سفارش
+            <button className="btn btn--dark" onClick={onOpenCart}>
+              <Icon name="bag" size={17} />
+              مشاهدهٔ سبد سفارش
             </button>
           </div>
         ) : (

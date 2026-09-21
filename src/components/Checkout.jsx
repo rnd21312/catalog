@@ -80,13 +80,6 @@ export default function Checkout({ lines, settings, onDone, toast }) {
 
   /* ---------- رسید ---------- */
   if (placed) {
-    const text =
-      `سلام 👋\nسفارش تازه‌ای در ${settings.storeName} ثبت کردم.\n\n` +
-      `کد پیگیری: ${toFa(placed.code)}\n` +
-      `${placed.customer.firstName} ${placed.customer.lastName} — ${toFa(placed.customer.phone)}\n\n` +
-      placed.items.map((i) => `• ${i.name} — ${i.priceUnit || i.pack} × ${toFa(i.qty)}`).join('\n') +
-      `\n\nمجموع: ${price(placed.total)} ${settings.currency}` +
-      `\nموقعیت: https://www.google.com/maps?q=${placed.address.lat},${placed.address.lng}`
 
     return (
       <>
@@ -116,17 +109,9 @@ export default function Checkout({ lines, settings, onDone, toast }) {
           </div>
         </div>
         <div className="sheet__foot">
-          <button className="btn btn--light" onClick={onDone}>
-            بستن
-          </button>
-          <button
-            className="btn btn--dark"
-            onClick={() =>
-              window.open(`https://wa.me/${settings.whatsapp}?text=${encodeURIComponent(text)}`, '_blank', 'noopener')
-            }
-          >
-            <Icon name="chat" size={17} />
-            اطلاع به فروشنده
+          <button className="btn btn--dark btn--block" onClick={onDone}>
+            <Icon name="check" size={17} />
+            باشه، بستن
           </button>
         </div>
       </>
