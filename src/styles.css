@@ -1182,79 +1182,98 @@ a { color: inherit; text-decoration: none; }
    ========================================================= */
 .print-root { display: none; }
 
+/* =========================================================
+   برگهٔ A4 کاتالوگ — همین DOM هم به PDF رستر می‌شود هم با Ctrl+P چاپ.
+   رنگ‌ها اینجا عدد ثابت‌اند نه var()/color-mix، چون رستر کنندهٔ
+   html2canvas توابع رنگ مدرن را نمی‌فهمد و خاکستری تحویل می‌دهد.
+   ========================================================= */
+.print-root {
+  /* absolute و left فیزیکی: html2canvas عنصر fixed خارج از قاب را
+     خالی رستر می‌کند، و inset-inline در RTL به سمت اشتباه می‌افتد */
+  display: block;   /* قانون بالاتر مخفی‌اش کرده بود؛ برای رستر باید رندر شود */
+  position: absolute;
+  top: 0;
+  left: -10000px;
+  width: 794px;                    /* A4 در ۹۶dpi */
+  padding: 38px 30px 42px;
+  background: #fff;
+  color: #1a1016;
+  font-family: var(--font-ui);
+}
+
+.pr-cover {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 10px;
+  border-bottom: 2px solid #251c20;
+}
+.pr-brand { font-family: var(--font-display); font-size: 30pt; font-weight: 600; line-height: 1; }
+.pr-tag { font-size: 9pt; color: #75666c; margin-top: 4px; }
+.pr-meta { text-align: end; font-size: 8.5pt; color: #75666c; line-height: 1.9; }
+
+.pr-note { font-size: 8.5pt; color: #75666c; margin: 8px 0 0; }
+
+.pr-sec { margin-top: 14px; }
+.pr-sec h2 {
+  font-family: var(--font-display);
+  font-size: 15pt;
+  font-weight: 600;
+  margin: 0 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid #eedde4;
+}
+
+.pr-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+
+.pr-thumb {
+  aspect-ratio: 1;
+  background: #fff0f5;
+  border-radius: 8px;
+  overflow: hidden;
+  margin-bottom: 5px;
+}
+.pr-thumb img { width: 100%; height: 100%; object-fit: contain; padding: 5px; }
+
+.pr-name { font-size: 8.5pt; font-weight: 700; line-height: 1.5; }
+.pr-pack { font-size: 7.5pt; color: #75666c; }
+.pr-out {
+  margin-inline-start: 5px;
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: #251c20;
+  color: #fff;
+  font-size: 6.5pt;
+}
+.pr-price { font-size: 9pt; font-weight: 700; color: #e85887; margin-top: 2px; }
+.pr-unit { display: block; font-size: 8.5pt; color: #666; font-weight: 400; }
+
+.pr-foot {
+  margin-top: 16px;
+  padding-top: 8px;
+  border-top: 1px solid #eedde4;
+  display: flex;
+  justify-content: space-between;
+  font-size: 8pt;
+  color: #75666c;
+}
+
+/* چاپ مستقیم مرورگر هم کار کند (PDF دانلودی مسیر اصلی است) */
 @media print {
   @page { size: A4; margin: 12mm 10mm 14mm; }
-
   html, body { background: #fff !important; }
-  /* همه چیز جز برگه چاپ پنهان می‌شود */
   body > *:not(.print-root) { display: none !important; }
-
   .print-root {
-    display: block;
-    font-family: var(--font-ui);
-    color: #1a1016;
+    position: static;
+    left: auto;
+    width: auto;
+    padding: 0;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
-
-  .pr-cover {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 16px;
-    padding-bottom: 10px;
-    border-bottom: 2px solid #251c20;
-  }
-  .pr-brand { font-family: var(--font-display); font-size: 30pt; font-weight: 600; line-height: 1; }
-  .pr-tag { font-size: 9pt; color: #75666c; margin-top: 4px; }
-  .pr-meta { text-align: end; font-size: 8.5pt; color: #75666c; line-height: 1.9; }
-
-  .pr-note { font-size: 8.5pt; color: #75666c; margin: 8px 0 0; }
-
-  .pr-sec { margin-top: 14px; break-inside: auto; }
-  .pr-sec h2 {
-    font-family: var(--font-display);
-    font-size: 15pt;
-    font-weight: 600;
-    margin: 0 0 8px;
-    padding-bottom: 4px;
-    border-bottom: 1px solid #eedde4;
-    break-after: avoid;
-  }
-
-  .pr-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
   .pr-item { break-inside: avoid; page-break-inside: avoid; }
-
-  .pr-thumb {
-    aspect-ratio: 1;
-    background: #fff0f5;
-    border-radius: 8px;
-    overflow: hidden;
-    margin-bottom: 5px;
-  }
-  .pr-thumb img { width: 100%; height: 100%; object-fit: contain; padding: 5px; mix-blend-mode: multiply; }
-
-  .pr-name { font-size: 8.5pt; font-weight: 700; line-height: 1.5; }
-  .pr-pack { font-size: 7.5pt; color: #75666c; }
-  .pr-out {
-    margin-inline-start: 5px;
-    padding: 1px 5px;
-    border-radius: 99px;
-    background: #251c20;
-    color: #fff;
-    font-size: 6.5pt;
-  }
-  .pr-price { font-size: 9pt; font-weight: 700; color: #e85887; margin-top: 2px; }
-
-  .pr-foot {
-    margin-top: 16px;
-    padding-top: 8px;
-    border-top: 1px solid #eedde4;
-    display: flex;
-    justify-content: space-between;
-    font-size: 8pt;
-    color: #75666c;
-  }
+  .pr-sec h2 { break-after: avoid; }
 }
 
 /* =========================================================
@@ -1392,3 +1411,36 @@ a { color: inherit; text-decoration: none; }
 }
 .colorpick input[type='color']::-webkit-color-swatch-wrapper { padding: 4px; }
 .colorpick input[type='color']::-webkit-color-swatch { border: 0; border-radius: 9px; }
+
+/* =========================================================
+   شیت تماس — چهار راه ارتباط
+   ========================================================= */
+.contact { display: grid; gap: 10px; margin-top: 4px; }
+.contact__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  transition: transform 0.2s var(--spring), border-color 0.18s;
+}
+.contact__row:active { transform: scale(0.98); }
+.contact__ic {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: var(--r-pill);
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.contact__txt { flex: 1; display: grid; gap: 2px; min-width: 0; }
+.contact__txt b { font-size: 13px; font-weight: 600; }
+.contact__txt .num { font-size: 11.5px; color: var(--muted); direction: ltr; text-align: start; }
+/* رنگ برند هر سرویس روی آیکون، تا از هم تفکیک شوند */
+.contact__row--wa .contact__ic { background: #e3f7ea; color: #1faa53; }
+.contact__row--tg .contact__ic { background: #e4f2fb; color: #2b9fd8; }
+.contact__row--sms .contact__ic { background: #fff1de; color: #c8801a; }

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>QR کاتالوگ PETNODE</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <style>
+      :root { --accent: #e6187a; --ink: #251c20; --bg: #fff9fb; --line: #f3d7e4; }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0; min-height: 100dvh; background: var(--bg); color: var(--ink);
+        font-family: Vazirmatn, Tahoma, system-ui, sans-serif; font-size: 14px;
+        display: grid; place-items: center; padding: 24px;
+      }
+      .wrap { width: min(440px, 100%); display: grid; gap: 14px; }
+      img { width: 100%; height: auto; display: block; border-radius: 28px; }
+      .row { display: flex; gap: 10px; }
+      button, a.btn {
+        flex: 1; border: 0; cursor: pointer; text-decoration: none; text-align: center;
+        padding: 15px 16px; border-radius: 999px; font: inherit; font-weight: 600;
+        background: var(--ink); color: #fff; transition: transform .18s;
+      }
+      button:active, a.btn:active { transform: scale(.96); }
+      .ghost { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+      p { margin: 0; text-align: center; font-size: 12px; color: #75666c; line-height: 2 }
+      select { padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: #fff; font: inherit }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <img id="qr" src="/qr.svg" alt="کد QR کاتالوگ PETNODE" />
+
+      <div class="row">
+        <select id="size" aria-label="اندازهٔ خروجی">
+          <option value="1000">۱۰۰۰ پیکسل — شبکه‌های اجتماعی</option>
+          <option value="2000" selected>۲۰۰۰ پیکسل — چاپ معمولی</option>
+          <option value="4000">۴۰۰۰ پیکسل — چاپ بنر</option>
+        </select>
+      </div>
+
+      <div class="row">
+        <button id="png">دانلود PNG</button>
+        <a class="btn ghost" href="/qr.svg" download="petnode-qr.svg">دانلود SVG</a>
+      </div>
+
+      <p>
+        SVG برداری است و برای چاپ در هر اندازه بهترین کیفیت را می‌دهد.<br />
+        PNG برای اینستاگرام، واتساپ و جاهایی که SVG قبول نمی‌کنند.
+      </p>
+    </div>
+
+    <script type="module">
+      const btn = document.getElementById('png')
+      btn.addEventListener('click', async () => {
+        const w = Number(document.getElementById('size').value)
+        btn.disabled = true
+        btn.textContent = 'در حال ساخت…'
+        try {
+          const svg = await (await fetch('/qr.svg', { cache: 'no-store' })).text()
+          const img = new Image()
+          const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
+          await new Promise((ok, no) => ((img.onload = ok), (img.onerror = no), (img.src = url)))
+
+          const cv = document.createElement('canvas')
+          cv.width = w
+          cv.height = Math.round((w * img.height) / img.width)
+          const cx = cv.getContext('2d')
+          // پس‌زمینهٔ سفید: بعضی اپ‌ها PNG شفاف را روی تم تیره خراب نشان می‌دهند
+          cx.fillStyle = '#ffffff'
+          cx.fillRect(0, 0, cv.width, cv.height)
+          cx.drawImage(img, 0, 0, cv.width, cv.height)
+          URL.revokeObjectURL(url)
+
+          const blob = await new Promise((r) => cv.toBlob(r, 'image/png'))
+          const a = document.createElement('a')
+          a.href = URL.createObjectURL(blob)
+          a.download = `petnode-qr-${w}.png`
+          a.click()
+          setTimeout(() => URL.revokeObjectURL(a.href), 4000)
+        } finally {
+          btn.disabled = false
+          btn.textContent = 'دانلود PNG'
+        }
+      })
+    </script>
+  </body>
+</html>

@@ -20,6 +20,10 @@ export default defineConfig({
         scope: '/',
         display: 'standalone',
         display_override: ['standalone', 'minimal-ui'],
+        // لینک‌های همین دامنه به‌جای مرورگر، در اپ نصب‌شده باز شوند
+        handle_links: 'preferred',
+        launch_handler: { client_mode: ['navigate-existing', 'auto'] },
+        prefer_related_applications: false,
         orientation: 'portrait',
         background_color: '#fffafc',
         theme_color: '#e6187a',
@@ -32,10 +36,12 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,webp,png,svg,woff2}'],
+        // چانک‌های سنگین PDF فقط لحظهٔ کلیک لازم‌اند — نصب اپ را چاق نکنند
+        globIgnores: ['**/jspdf*', '**/html2canvas*', '**/index.es-*', '**/purify.es-*'],
         cleanupOutdatedCaches: true,
         navigateFallback: 'index.html',
         // /api از سرویس‌ورکر رد می‌شود تا کاتالوگ همیشه تازه خوانده شود
-        navigateFallbackDenylist: [/^\/api\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/qr\./],
         runtimeCaching: [
           {
             urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\//,

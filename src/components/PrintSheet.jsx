@@ -1,26 +1,92 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { CATEGORIES } from '../data/seed.js'
 import { price, toFa } from '../lib/format.js'
 
-/* خروجی PDF از طریق چاپ مرورگر گرفته می‌شود، نه کتابخانه‌ای مثل jsPDF.
-   دلیلش فارسی است: jsPDF حروف عربی/فارسی را به هم نمی‌چسباند و راست‌به‌چپ
-   نمی‌کند، پس متن به‌هم‌ریخته چاپ می‌شود. موتور چاپ مرورگر همان فونت و
-   شکل‌دهی صفحه را می‌دهد و کاربر با «ذخیره به‌صورت PDF» فایل را می‌گیرد. */
-export default function PrintSheet({ products, settings, title, onDone }) {
+/* برگهٔ A4 کاتالوگ → فایل PDF دانلودی.
+   چرا رستر و نه متن برداری: کتابخانه‌های PDF جاوااسکریپتی حروف فارسی را
+   به‌هم نمی‌چسبانند و راست‌به‌چپ نمی‌کنند. اینجا خود مرورگر صفحه را
+   می‌چیند و شکل‌دهی درست فارسی را می‌دهد، بعد همان تصویر داخل PDF می‌نشیند.
+
+   ponytail: برش صفحه‌ها با آفست ثابت است، پس ممکن است یک ردیف محصول بین
+   دو صفحه نصف شود. اگر مهم شد، به‌جای یک canvas بلند، هر سکشن را جدا
+   رستر کنید و صفحه‌بندی را خودتان بچینید. */
+
+const A4 = { w: 595.28, h: 841.89 } // پوینت
+
+const imagesReady = (node) =>
+  Promise.all(
+    [...node.querySelectorAll('img')].map((img) =>
+      img.complete && img.naturalWidth > 0
+        ? null
+        : new Promise((r) => {
+            img.onload = r
+            img.onerror = r
+          }),
+    ),
+  )
+
+export default function PrintSheet({ products, settings, title, onDone, toast }) {
+  const root = useRef(null)
+
   useEffect(() => {
-    // یک فریم فرصت می‌دهیم تا چیدمان و تصاویر کش‌شده رندر شوند
-    const t = setTimeout(() => {
-      window.print()
-      onDone()
-    }, 400)
-    const after = () => onDone()
-    window.addEventListener('afterprint', after)
+    let dead = false
+
+    ;(async () => {
+      try {
+        toast?.('در حال ساخت فایل PDF…')
+        // setTimeout و نه requestAnimationFrame: اگر تب در پس‌زمینه باشد
+        // rAF متوقف می‌شود و ساخت PDF برای همیشه معلق می‌ماند.
+        await new Promise((r) => setTimeout(r, 120))
+        // تصویر خراب یا کند نباید کل کار را قفل کند
+        await Promise.race([imagesReady(root.current), new Promise((r) => setTimeout(r, 5000))])
+        if (dead) return
+
+        // فقط وقتی کاربر PDF می‌خواهد بارگذاری می‌شوند — از باندل اصلی بیرون‌اند
+        const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+          import('html2canvas'),
+          import('jspdf'),
+        ])
+        if (dead) return
+
+        const canvas = await html2canvas(root.current, {
+          scale: 2,
+          backgroundColor: '#ffffff',
+          useCORS: true,
+          logging: false,
+        })
+        if (dead) return
+
+        const pdf = new jsPDF({ unit: 'pt', format: 'a4', compress: true })
+        const imgH = (canvas.height * A4.w) / canvas.width
+        const img = canvas.toDataURL('image/jpeg', 0.92)
+
+        pdf.addImage(img, 'JPEG', 0, 0, A4.w, imgH)
+        let rest = imgH - A4.h
+        let offset = 0
+        while (rest > 1) {
+          offset -= A4.h
+          pdf.addPage()
+          pdf.addImage(img, 'JPEG', 0, offset, A4.w, imgH)
+          rest -= A4.h
+        }
+
+        const stamp = new Date().toISOString().slice(0, 10)
+        pdf.save(`${settings.storeName || 'catalog'}-${stamp}.pdf`)
+        toast?.('فایل PDF دانلود شد')
+      } catch (e) {
+        console.warn('ساخت PDF ناموفق بود', e)
+        toast?.('ساخت PDF ناموفق بود')
+      } finally {
+        if (!dead) onDone()
+      }
+    })()
+
     return () => {
-      clearTimeout(t)
-      window.removeEventListener('afterprint', after)
+      dead = true
     }
-  }, [onDone])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const today = new Intl.DateTimeFormat('fa-IR', { dateStyle: 'long' }).format(new Date())
   const byCat = CATEGORIES.filter((c) => c.id !== 'all')
@@ -28,7 +94,7 @@ export default function PrintSheet({ products, settings, title, onDone }) {
     .filter((c) => c.items.length)
 
   return createPortal(
-    <div className="print-root" dir="rtl">
+    <div className="print-root" dir="rtl" ref={root}>
       <header className="pr-cover">
         <div>
           <div className="pr-brand">{settings.storeName}</div>

@@ -12,6 +12,7 @@ import Admin from './components/Admin.jsx'
 import Dock from './components/Dock.jsx'
 import Stickers from './components/Stickers.jsx'
 import { InstallGuide, useInstall } from './components/Install.jsx'
+import Contact from './components/Contact.jsx'
 import PrintSheet from './components/PrintSheet.jsx'
 import { Icon, Sheet, Toast } from './components/ui.jsx'
 
@@ -241,9 +242,16 @@ export default function App() {
 
       <header className="topbar">
         <div className="topbar__inner">
-          <a className="iconbtn" href={`tel:${settings.phone}`} aria-label="تماس تلفنی">
+          <button
+            className="iconbtn"
+            onClick={() => {
+              setSheet('contact')
+              pushSheet()
+            }}
+            aria-label="راه‌های تماس"
+          >
             <Icon name="phone" size={19} />
-          </a>
+          </button>
           {settings.logo ? (
             <img className="topbar__logo" src={settings.logo} alt={settings.storeName} />
           ) : (
@@ -339,6 +347,10 @@ export default function App() {
         />
       </Sheet>
 
+      <Sheet open={sheet === 'contact'} onClose={closeSheet} title="تماس با ما">
+        <Contact settings={settings} />
+      </Sheet>
+
       <Sheet open={sheet === 'install'} onClose={closeSheet} title="نصب اپ">
         <InstallGuide storeName={settings.storeName} />
       </Sheet>
@@ -364,6 +376,7 @@ export default function App() {
               ? `جست‌وجو: ${deferredQ.trim()}`
               : CATEGORIES.find((c) => c.id === cat)?.label
           }
+          toast={toast}
           onDone={() => setPrinting(false)}
         />
       )}
