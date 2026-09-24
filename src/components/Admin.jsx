@@ -14,6 +14,8 @@ import AdminDiscounts from './AdminDiscounts.jsx'
 import { AdminBanners, AdminCategories, AdminPages, AdminPopups } from './AdminContent.jsx'
 import { AdminAdmins, AdminNotify, AdminUsers } from './AdminPeople.jsx'
 import AdminSettings from './AdminSettings.jsx'
+import AdminDevices from './AdminDevices.jsx'
+import AdminAudit, { RecentActivity } from './AdminAudit.jsx'
 
 /* پنل مدیریت روی /admin — ورود با نام کاربری و رمز (scrypt روی سرور)،
    نقش‌ها و دسترسی‌ها از src/lib/shared.js، هر بخش فقط برای نقش مجاز دیده می‌شود.
@@ -29,13 +31,13 @@ const SECTIONS = [
   { id: 'notify', label: 'اعلان‌ها', short: 'اعلان', icon: 'megaphone', perm: 'notify', group: 'content' },
   { id: 'banners', label: 'بنرها', icon: 'image', perm: 'content', group: 'content' },
   { id: 'popups', label: 'پاپ‌آپ تبلیغاتی', icon: 'layers', perm: 'content', group: 'content' },
+  { id: 'devices', label: 'دستگاه‌های متصل', icon: 'bell', perm: 'notify', group: 'content' },
   { id: 'pages', label: 'صفحهٔ شرایط', icon: 'file', perm: 'content', group: 'content' },
   { id: 'admins', label: 'مدیران', icon: 'shield', perm: 'admins', group: 'system' },
+  { id: 'audit', label: 'گزارش فعالیت مدیران', icon: 'live', perm: 'admins', group: 'system' },
   { id: 'settings', label: 'تنظیمات فروشگاه', icon: 'gear', perm: 'content', group: 'system' },
 ]
 const GROUPS = { sales: 'فروش', catalog: 'کاتالوگ', content: 'محتوا و اطلاع‌رسانی', system: 'سیستم' }
-// نوار پایین موبایل: پرکاربردترین بخش‌هایی که نقش اجازه دارد + «منو»
-const TAB_ORDER = ['dashboard', 'orders', 'products', 'notify', 'users']
 
 const allowed = (role, perm) => !perm || [].concat(perm).some((p) => can(role, p))
 
@@ -327,6 +329,9 @@ function Dashboard({ catalog, admin, go }) {
           )}
         </div>
       </div>
+
+      {/* مالک: کارهای اخیر همهٔ مدیران در یک نگاه */}
+      {can(role, 'admins') && <RecentActivity go={go} />}
     </>
   )
 }
@@ -373,7 +378,8 @@ export default function Admin({ catalog, toast }) {
   const [section, setSection] = useState(() => localStorage.getItem('petnode.adminSection') || 'dashboard')
   // ?order=… از کلیک روی اعلان Push سفارش تازه
   const [focusOrder, setFocusOrder] = useState(() => new URLSearchParams(location.search).get('order'))
-  const [sheet, setSheet] = useState(null) // 'notifs' | 'me' | 'perms'
+  const [sheet, setSheet] = useState(null) // 'notifs' | 'me' | 'perms' | 'menu'
+  const [auditFor, setAuditFor] = useState('')
   const notifs = useNotifications(admin ? 'admin' : null)
   const [needPerms, snoozePerms] = usePermissionPrompt({ enabled: Boolean(admin), withLocation: false })
 
@@ -427,7 +433,11 @@ export default function Admin({ catalog, toast }) {
 
   const props = { catalog, toast, admin }
   const initial = (admin.name || admin.username || 'م')[0]
-  const tabs = TAB_ORDER.map((id) => sections.find((s) => s.id === id)).filter(Boolean).slice(0, 4)
+  // «گزارش این مدیر» از بخش مدیران → گزارش فعالیت با همان فیلتر
+  const openAudit = (adminId) => {
+    setAuditFor(adminId || '')
+    go('audit')
+  }
   const pick = (id) => {
     setSheet(null)
     go(id)
@@ -476,10 +486,13 @@ export default function Admin({ catalog, toast }) {
         <button className="iconbtn" onClick={() => setSheet('menu')} aria-label="منوی پنل" aria-expanded={sheet === 'menu'}>
           <Icon name="menu" size={20} />
         </button>
-        <div className="admin__bartitle">
-          <b>{active.label}</b>
+        <button className="admin__bartitle" onClick={() => setSheet('menu')} aria-label={`${active.label} — باز کردن منو`}>
+          <b>
+            {active.label}
+            <Icon name="down" size={14} />
+          </b>
           <small>{catalog.settings.storeName} · پنل مدیریت</small>
-        </div>
+        </button>
         <button className="iconbtn" onClick={() => setSheet('notifs')} aria-label="اعلان‌ها">
           <Icon name="bell" size={19} />
           {notifs.unread > 0 && <span className="dot-badge num">{toFa(notifs.unread)}</span>}
@@ -511,25 +524,14 @@ export default function Admin({ catalog, toast }) {
           {active.id === 'popups' && <AdminPopups {...props} />}
           {active.id === 'notify' && <AdminNotify {...props} />}
           {active.id === 'users' && <AdminUsers {...props} />}
-          {active.id === 'admins' && <AdminAdmins {...props} />}
+          {active.id === 'admins' && <AdminAdmins {...props} onAudit={openAudit} />}
+          {active.id === 'devices' && <AdminDevices {...props} />}
+          {active.id === 'audit' && <AdminAudit {...props} key={auditFor} preset={{ admin: auditFor }} />}
           {active.id === 'pages' && <AdminPages {...props} />}
           {active.id === 'settings' && <AdminSettings {...props} />}
         </div>
       </div>
 
-      {/* موبایل: نوار پایین — چهار بخش پرکاربرد + منو */}
-      <nav className="admin__tabs" aria-label="بخش‌های اصلی">
-        {tabs.map((s) => (
-          <button key={s.id} className={s.id === active.id ? 'on' : ''} onClick={() => go(s.id)} aria-current={s.id === active.id ? 'page' : undefined}>
-            <Icon name={s.icon} size={20} />
-            <span>{s.short || s.label}</span>
-          </button>
-        ))}
-        <button className={sheet === 'menu' || !tabs.includes(active) ? 'on' : ''} onClick={() => setSheet('menu')}>
-          <Icon name="menu" size={20} />
-          <span>منو</span>
-        </button>
-      </nav>
 
       <Sheet open={sheet === 'menu'} onClose={() => setSheet(null)} title="منوی پنل">
         <div className="sheet__scroll">

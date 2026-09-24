@@ -137,9 +137,16 @@ const signIn = (kind, value) => {
 async function signOut(kind) {
   logoutHooks.forEach((fn) => fn(kind))
   markOut(kind, true)
+  // توکن قبل از پاک‌شدن نشست فرستاده می‌شود تا خروج مدیر در گزارش فعالیت ثبت شود
+  const token = sessions[kind]?.token
   setSession(kind, null)
   try {
-    await api('auth/logout', { method: 'POST', body: { kind } })
+    await fetch(BASE + 'auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ kind }),
+    })
   } catch {}
 }
 

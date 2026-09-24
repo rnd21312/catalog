@@ -480,8 +480,8 @@ function UserDetail({ user, onClose, onChanged, toast, canNotify, catalog }) {
                 <span>عضویت</span>
               </div>
               <div>
-                <b>{fmtDay(user.lastLoginAt)}</b>
-                <span>آخرین ورود</span>
+                <b>{fmtDay(user.lastSeenAt || user.lastLoginAt)}</b>
+                <span>آخرین بازدید</span>
               </div>
             </div>
             <dl className="pd__specs" data-stagger>
@@ -743,11 +743,24 @@ const roleHelp = {
   support: 'سفارش‌ها، مشتریان و ارسال اعلان',
 }
 
-function AdminEditor({ item, me, onClose, onChanged, toast }) {
+const ONLINE_MS = 10 * 60 * 1000
+const since = (ts) => {
+  if (!ts) return '—'
+  const m = Math.round((Date.now() - ts) / 60000)
+  if (m < 1) return 'همین حالا'
+  if (m < 60) return `${toFa(m)} دقیقه پیش`
+  const h = Math.round(m / 60)
+  if (h < 48) return `${toFa(h)} ساعت پیش`
+  return fmtDay(ts)
+}
+
+function AdminEditor({ item, me, onClose, onChanged, toast, onAudit }) {
   const isNew = !item.id
+  const self = item.id === me.id
   const [a, setA] = useState({ username: '', name: '', phone: '', role: 'editor', password: '', active: true, ...item })
   const [busy, setBusy] = useState(false)
   const set = (k) => (e) => setA({ ...a, [k]: e.target.value })
+  const online = item.lastSeenAt && Date.now() - item.lastSeenAt < ONLINE_MS
 
   const save = async () => {
     if (busy) return
@@ -768,9 +781,94 @@ function AdminEditor({ item, me, onClose, onChanged, toast }) {
     }
   }
 
+  const revoke = () =>
+    run(() => api(`admins/${a.id}`, { method: 'PATCH', body: { revoke: true }, as: 'admin' }), toast, `«${a.name}» از همهٔ دستگاه‌ها خارج شد`).then((ok) => ok && onChanged())
+
   return (
     <>
       <div className="sheet__scroll">
+        {!isNew && (
+          <div data-stagger>
+            <div className="ucard">
+              <span className={`avatar ${online ? 'avatar--online' : ''}`}>{(item.name || item.username)[0]}</span>
+              <div>
+                <b>
+                  {item.name}
+                  {self && <span className="chip__n">شما</span>}
+                </b>
+                <span>
+                  <span dir="ltr">@{item.username}</span> · {ROLES[item.role]?.label}
+                  {online ? ' · آنلاین' : ''}
+                </span>
+              </div>
+            </div>
+            <div className="stat stat--mini" style={{ marginTop: 10 }}>
+              <div>
+                <b className="num">{toFa(item.actions || 0)}</b>
+                <span>کار در ۳۰ روز</span>
+              </div>
+              <div className={item.failedLogins ? 'stat--warn' : ''}>
+                <b className="num">{toFa(item.failedLogins || 0)}</b>
+                <span>ورود ناموفق</span>
+              </div>
+              <div>
+                <b className="num">{toFa(item.logins || 0)}</b>
+                <span>ورود موفق</span>
+              </div>
+              <div>
+                <b className="num">{toFa(item.devices || 0)}</b>
+                <span>دستگاه با اعلان</span>
+              </div>
+            </div>
+            <dl className="pd__specs">
+              <div>
+                <dt>آخرین بازدید</dt>
+                <dd>{since(item.lastSeenAt)}</dd>
+              </div>
+              <div>
+                <dt>آخرین ورود</dt>
+                <dd>{since(item.lastLoginAt)}</dd>
+              </div>
+              <div>
+                <dt>آخرین دستگاه</dt>
+                <dd>{item.lastDevice || '—'}</dd>
+              </div>
+              <div>
+                <dt>آخرین IP</dt>
+                <dd dir="ltr" className="num" style={{ textAlign: 'right' }}>
+                  {item.lastIp || '—'}
+                </dd>
+              </div>
+              <div>
+                <dt>عضویت</dt>
+                <dd>{fmtDay(item.createdAt)}</dd>
+              </div>
+              <div>
+                <dt>آخرین کار</dt>
+                <dd>{since(item.lastActionAt)}</dd>
+              </div>
+            </dl>
+            <div className="toolbar">
+              <button className="btn btn--light btn--sm" onClick={() => onAudit?.(item.id)}>
+                <Icon name="live" size={15} />
+                گزارش کارهای این مدیر
+              </button>
+              {!self && (
+                <button className="btn btn--light btn--sm" onClick={revoke}>
+                  <Icon name="logout" size={15} />
+                  خروج اجباری از همهٔ دستگاه‌ها
+                </button>
+              )}
+            </div>
+            <div className="steplabel">
+              <span>
+                <Icon name="edit" size={12} />
+              </span>
+              ویرایش حساب
+            </div>
+          </div>
+        )}
+
         <div className="row2" data-stagger>
           <label className="field">
             <span>نام کاربری</span>
@@ -803,10 +901,12 @@ function AdminEditor({ item, me, onClose, onChanged, toast }) {
           <input type="password" value={a.password} onChange={set('password')} className="ltr" placeholder="۸ نویسه، حرف انگلیسی و عدد" autoComplete="new-password" />
           <span className="field__hint">با تغییر رمز یا نقش، این مدیر از همهٔ دستگاه‌ها خارج می‌شود.</span>
         </label>
-        {!isNew && a.id !== me.id && (
+        {!isNew && !self && (
           <div data-stagger>
             <Switch label="حساب فعال است" checked={a.active !== false} onChange={(v) => setA({ ...a, active: v })} />
-            <div style={{ marginTop: 12 }}>
+            <div className="dangerzone">
+              <b>حذف مدیر</b>
+              <p>حساب و دسترسی‌اش حذف می‌شود؛ کارهایی که کرده در گزارش فعالیت می‌ماند.</p>
               <ConfirmButton
                 label="حذف مدیر"
                 question={`حساب «${a.username}» حذف شود؟`}
@@ -831,45 +931,103 @@ function AdminEditor({ item, me, onClose, onChanged, toast }) {
   )
 }
 
-export function AdminAdmins({ toast, admin }) {
+export function AdminAdmins({ toast, admin, onAudit }) {
   const { data, loading, error, reload } = useApi('admins', 'admin')
   const [edit, setEdit] = useState(null)
   const list = data?.items || []
+  const online = list.filter((a) => a.lastSeenAt && Date.now() - a.lastSeenAt < ONLINE_MS).length
 
   if (loading && !data) return <SkeletonRows count={3} />
   if (error && !data) return <Empty icon="shield" title="فهرست مدیران خوانده نشد" text={error.message} />
 
   return (
     <>
+      <div className="stat stat--mini">
+        <div>
+          <b className="num">{toFa(list.filter((a) => a.active !== false).length)}</b>
+          <span>مدیر فعال</span>
+        </div>
+        <div>
+          <b className="num">{toFa(online)}</b>
+          <span>آنلاین</span>
+        </div>
+        <div>
+          <b className="num">{toFa(list.reduce((s, a) => s + (a.actions || 0), 0))}</b>
+          <span>کار در ۳۰ روز</span>
+        </div>
+        <div className={list.some((a) => a.failedLogins) ? 'stat--warn' : ''}>
+          <b className="num">{toFa(list.reduce((s, a) => s + (a.failedLogins || 0), 0))}</b>
+          <span>ورود ناموفق</span>
+        </div>
+      </div>
       <div className="toolbar">
         <button className="btn btn--dark btn--sm" onClick={() => setEdit({})}>
           <Icon name="plus" size={16} />
           مدیر جدید
         </button>
+        <button className="btn btn--light btn--sm" onClick={() => onAudit?.('')}>
+          <Icon name="live" size={15} />
+          گزارش فعالیت همه
+        </button>
       </div>
       <p className="muted">رمزها با scrypt هش می‌شوند و هیچ‌جا قابل مشاهده نیستند. هر مدیر فقط بخش‌هایی را می‌بیند که نقشش اجازه می‌دهد.</p>
-      <div className="rows">
-        {list.map((a) => (
-          <button className={`row-item ${a.active === false ? 'row-item--off' : ''}`} key={a.id} onClick={() => setEdit(a)} style={{ width: '100%' }}>
-            <span className="avatar avatar--sm">{(a.name || a.username)[0]}</span>
-            <div className="row-item__main">
-              <b>
-                {a.name}
-                {a.id === admin.id && <span className="chip__n">شما</span>}
-              </b>
-              <span>
-                <span className="ltr">@{a.username}</span>
-                {a.phone ? <span className="num"> · {toFa(a.phone)}</span> : null} · آخرین ورود {fmtDay(a.lastLoginAt)}
-              </span>
-            </div>
-            <span className={`pill ${a.active === false ? 'pill--bad' : a.role === 'owner' ? 'pill--new' : 'pill--ok'}`}>
-              {a.active === false ? 'غیرفعال' : ROLES[a.role]?.label}
-            </span>
-          </button>
-        ))}
+      <div className="nlist">
+        {list.map((a) => {
+          const on = a.lastSeenAt && Date.now() - a.lastSeenAt < ONLINE_MS
+          return (
+            <button className={`ncard admrow ${a.active === false ? 'row-item--off' : ''}`} key={a.id} onClick={() => setEdit(a)}>
+              <div className="ncard__main">
+                <span className={`avatar avatar--sm ${on ? 'avatar--online' : ''}`}>{(a.name || a.username)[0]}</span>
+                <div className="ncard__txt">
+                  <b>
+                    {a.name}
+                    {a.id === admin.id && <span className="chip__n">شما</span>}
+                  </b>
+                  <small className="muted">
+                    <span dir="ltr">@{a.username}</span>
+                    {a.phone ? <span className="num"> · {toFa(a.phone)}</span> : null}
+                  </small>
+                  <div className="ncard__tags">
+                    <span className={`pill ${a.active === false ? 'pill--bad' : a.role === 'owner' ? 'pill--new' : 'pill--ok'}`}>{a.active === false ? 'غیرفعال' : ROLES[a.role]?.label}</span>
+                    <span className="pill pill--done">{on ? 'آنلاین' : `بازدید ${since(a.lastSeenAt || a.lastLoginAt)}`}</span>
+                    <span className="pill pill--done">{toFa(a.actions || 0)} کار / ۳۰ روز</span>
+                    {a.failedLogins > 0 && <span className="pill pill--bad">{toFa(a.failedLogins)} ورود ناموفق</span>}
+                    {a.devices > 0 && <span className="pill pill--done">{toFa(a.devices)} دستگاه</span>}
+                  </div>
+                  {a.lastDevice && (
+                    <small className="muted">
+                      {a.lastDevice}
+                      {a.lastIp ? (
+                        <>
+                          {' · '}
+                          <span dir="ltr" className="num">
+                            {a.lastIp}
+                          </span>
+                        </>
+                      ) : null}
+                    </small>
+                  )}
+                </div>
+              </div>
+            </button>
+          )
+        })}
       </div>
-      <Sheet open={Boolean(edit)} onClose={() => setEdit(null)} title={edit?.id ? 'ویرایش مدیر' : 'مدیر جدید'}>
-        {edit && <AdminEditor key={edit.id || 'new'} item={edit} me={admin} onClose={() => setEdit(null)} onChanged={reload} toast={toast} />}
+      <Sheet open={Boolean(edit)} onClose={() => setEdit(null)} title={edit?.id ? 'مدیر' : 'مدیر جدید'}>
+        {edit && (
+          <AdminEditor
+            key={edit.id || 'new'}
+            item={edit}
+            me={admin}
+            onClose={() => setEdit(null)}
+            onChanged={reload}
+            toast={toast}
+            onAudit={(id) => {
+              setEdit(null)
+              onAudit?.(id)
+            }}
+          />
+        )}
       </Sheet>
     </>
   )

@@ -347,4 +347,57 @@ assert.equal(got.status, 200)
   assert.equal((await call('PATCH', `notifications/${id}`, { audience: 'users' }, boss)).status, 400)
 }
 
+/* --- گزارش فعالیت مدیران، دستگاه‌ها و خروج اجباری --- */
+{
+  const boss = (await call('POST', 'auth/admin/login', { username: 'new_boss', password: 'secret123' })).data.token
+  await call('POST', 'auth/admin/login', { username: 'new_boss', password: 'wrong-pass1' })
+  // ویرایش قیمت یک محصول → خلاصهٔ «ویرایش ۱ محصول (قیمت)»
+  const c = (await call('GET', 'catalog')).data
+  const p0 = c.products[0]
+  await call('PUT', 'catalog', { ...c, rev: c.rev + 1, products: c.products.map((p, i) => (i ? p : { ...p, price: p.price + 1000 })) }, boss)
+
+  const log = (await call('GET', 'audit?limit=200', null, boss)).data
+  const find = (action) => log.items.find((e) => e.action === action)
+  assert.ok(find('auth.login'), 'ورود موفق ثبت می‌شود')
+  assert.equal(find('auth.fail').ok, false, 'ورود ناموفق هم ثبت می‌شود')
+  const cat = find('catalog.update')
+  assert.match(cat.summary, /ویرایش ۱ محصول|ویرایش 1 محصول/)
+  assert.deepEqual(cat.meta.productsChanged[0].price, [p0.price, p0.price + 1000])
+  assert.ok(find('notify.send') && find('user.update') && find('admin.update'))
+  assert.ok(log.items.every((e) => e.ip !== undefined && e.device), 'IP و دستگاه ثبت می‌شود')
+  assert.equal((await call('GET', 'audit?action=auth', null, boss)).data.items.every((e) => e.action.startsWith('auth.')), true)
+
+  // فقط مالک: پشتیبان گزارش را نمی‌بیند
+  const supTok = (await call('POST', 'auth/admin/login', { username: 'sup1', password: 'support123' })).data.token
+  assert.equal((await call('GET', 'audit', null, supTok)).status, 403)
+
+  // دستگاه‌ها: ثبت، نام صاحب، قطع، حذف
+  const u = (await call('POST', 'auth/login', { phone: '09127776655', password: 'cust123' })).data
+  const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/dev-1', keys: { p256dh: 'k'.repeat(20), auth: 'a'.repeat(10) } }
+  await call('POST', 'push/subscribe', { subscription: sub, device: 'mobile' }, u.token, { 'user-agent': 'Mozilla/5.0 (Linux; Android 14) Chrome/130 Mobile' })
+  const devs = (await call('GET', 'push/devices', null, boss)).data.items
+  const d = devs.find((x) => x.user?.phone === '09127776655')
+  assert.ok(d, 'دستگاه با نام صاحبش فهرست می‌شود')
+  assert.equal(d.browser, 'Chrome · Android')
+  assert.equal(d.keys, undefined, 'کلید رمزنگاری اشتراک بیرون نمی‌رود')
+  assert.equal((await call('PATCH', `push/devices/${d.id}`, { blocked: true }, boss)).status, 200)
+  assert.equal((await call('POST', `push/devices/${d.id}/test`, {}, boss)).status, 400, 'دستگاه قطع‌شده اعلان نمی‌گیرد')
+  // ثبت دوباره از طرف اپ، قطع مدیر را برنمی‌دارد
+  await call('POST', 'push/subscribe', { subscription: sub, device: 'mobile' }, u.token)
+  assert.equal((await call('GET', 'push/devices', null, boss)).data.items.find((x) => x.id === d.id).blocked, true)
+  assert.equal((await call('DELETE', `push/devices/${d.id}`, null, boss)).status, 200)
+  assert.ok((await call('GET', 'audit', null, boss)).data.items.some((e) => e.action === 'device.delete'))
+
+  // فهرست مدیران: آمار فعالیت و آخرین بازدید
+  const admins = (await call('GET', 'admins', null, boss)).data.items
+  const me = admins.find((x) => x.username === 'new_boss')
+  assert.ok(me.actions > 0 && me.failedLogins >= 1 && me.lastIp !== undefined)
+
+  // خروج اجباری: توکن پشتیبان همان لحظه باطل می‌شود
+  const supId = admins.find((x) => x.username === 'sup1').id
+  assert.equal((await call('PATCH', `admins/${supId}`, { revoke: true }, boss)).status, 200)
+  assert.equal((await call('GET', 'auth/admin/me', null, supTok)).status, 401)
+  assert.ok((await call('GET', 'audit', null, boss)).data.items.some((e) => e.action === 'admin.revoke'))
+}
+
 console.log('api: همه بررسی‌ها گذشت ✓')

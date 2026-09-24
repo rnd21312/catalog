@@ -74,6 +74,14 @@ export async function subscribe({ body, user, admin, req }) {
     adminId: admin ? admin.id : unlink.includes('admin') ? null : prev.adminId || null,
     createdAt: prev.createdAt || now,
     seenAt: now,
+    // مدیر این دستگاه را غیرفعال کرده باشد، ثبت دوباره از طرف اپ آن را فعال نمی‌کند
+    blocked: Boolean(prev.blocked),
+    label: prev.label || '',
+    lastPushAt: prev.lastPushAt || 0,
+    lastOkAt: prev.lastOkAt || 0,
+    lastError: prev.lastError || '',
+    fails: prev.fails || 0,
+    sent: prev.sent || 0,
   }
   await kv.hset(K.push, id, rec)
   return { ok: true, device: rec.device }
@@ -111,7 +119,7 @@ function urlFor(link, toAdmin) {
 export async function pushTo(n, { devices } = {}) {
   const all = await kv.hvals(K.push)
   const only = [].concat(devices || []).filter((d) => DEVICES.includes(d))
-  const targets = all.filter((s) => s && matches(s, n.audience) && (!only.length || only.includes(s.device)))
+  const targets = all.filter((s) => s && !s.blocked && (n.only ? s.id === n.only : matches(s, n.audience)) && (!only.length || only.includes(s.device)))
   if (!targets.length) return { sent: 0, failed: 0, targets: 0 }
 
   const keys = await vapid()
@@ -142,10 +150,15 @@ export async function pushTo(n, { devices } = {}) {
         timeout: 8000,
       })
       sent++
+      await kv.hset(K.push, s.id, { ...s, lastPushAt: Date.now(), lastOkAt: Date.now(), lastError: '', fails: 0, sent: (s.sent || 0) + 1 })
     } catch (e) {
       failed++
+      // اشتراک منقضی (دستگاه اپ را حذف کرده یا اجازه را پس گرفته) پاک می‌شود
       if (e?.statusCode === 404 || e?.statusCode === 410) await kv.hdel(K.push, s.id)
-      else console.warn('push failed', e?.statusCode, e?.body || e?.message)
+      else {
+        console.warn('push failed', e?.statusCode, e?.body || e?.message)
+        await kv.hset(K.push, s.id, { ...s, lastPushAt: Date.now(), lastError: String(e?.statusCode || e?.message || 'خطا').slice(0, 80), fails: (s.fails || 0) + 1 })
+      }
     }
   }
 
@@ -164,5 +177,42 @@ export async function stats() {
     users: all.filter((s) => s.userId).length,
     admins: all.filter((s) => s.adminId).length,
     guests: all.filter((s) => !s.userId && !s.adminId).length,
+    blocked: all.filter((s) => s.blocked).length,
   }
+}
+
+/* ---------------- مدیریت دستگاه‌ها (پنل) ---------------- */
+export const listDevices = async () => (await kv.hvals(K.push)).filter(Boolean).map(({ keys, endpoint, ...d }) => ({ ...d, service: serviceOf(endpoint) }))
+
+/** سرویس Push از روی آدرس — فقط برای نمایش */
+function serviceOf(endpoint = '') {
+  if (/googleapis\.com/.test(endpoint)) return 'Google (کروم/اندروید)'
+  if (/mozilla|mozaws/.test(endpoint)) return 'Mozilla (فایرفاکس)'
+  if (/windows\.com/.test(endpoint)) return 'Microsoft (اج)'
+  if (/apple\.com/.test(endpoint)) return 'Apple (سافاری/آیفون)'
+  return 'نامشخص'
+}
+
+export async function updateDevice(id, patch) {
+  const d = await kv.hget(K.push, id)
+  if (!d) return null
+  const next = { ...d }
+  if (patch.blocked !== undefined) next.blocked = Boolean(patch.blocked)
+  if (patch.label !== undefined) next.label = str(patch.label, 40)
+  await kv.hset(K.push, id, next)
+  return next
+}
+
+export async function removeDevice(id) {
+  const d = await kv.hget(K.push, id)
+  if (d) await kv.hdel(K.push, id)
+  return d
+}
+
+/** اعلان آزمایشی فقط به یک دستگاه (حتی اگر در فهرست گیرنده‌ها نباشد) */
+export async function testDevice(id, n) {
+  const d = await kv.hget(K.push, id)
+  if (!d) return null
+  if (d.blocked) return { sent: 0, failed: 0, targets: 0, blocked: true }
+  return pushTo({ ...n, audience: 'all', only: id })
 }

@@ -5,6 +5,7 @@
 import crypto from 'node:crypto'
 import { kv, NoDatabase, onVercel } from './kv.js'
 import * as push from './push.js'
+import { audit, auditStats, catalogDiff, deviceOf, ipOf, readAudit } from './audit.js'
 import {
   burnTime,
   hashPassword,
@@ -188,6 +189,8 @@ async function putCatalog(ctx) {
   // سقف درخواست Upstash رایگان ۱ مگابایت است
   if (JSON.stringify(next).length > 950_000) fail(413, 'حجم کاتالوگ زیاد شده؛ تعداد محصولات یا متن‌ها را کم کنید')
   await kv.set(K.catalog, next)
+  const diff = catalogDiff(cur, next)
+  if (diff.changed) ctx.audit = { action: 'catalog.update', target: 'کاتالوگ', summary: diff.summary, meta: diff.meta }
   // اگر سرور سند را عوض کرد (تصویرها بیرون کشیده شدند) نسخهٔ نهایی را برمی‌گرداند
   return changed ? { ok: true, rev: next.rev, doc: next } : { ok: true, rev: next.rev }
 }
@@ -201,6 +204,7 @@ async function purgeClients(ctx) {
   const now = Date.now()
   const next = { ...cur, purgeAt: now, rev: Number(cur.rev) + 1, updatedAt: now }
   await kv.set(K.catalog, next)
+  ctx.audit = { action: 'system.purge', target: 'کش همهٔ کاربران', summary: 'پاک‌کردن کش مرورگر همهٔ کاربران' }
   return { ok: true, purgeAt: now, rev: next.rev }
 }
 
@@ -237,13 +241,24 @@ async function who(req) {
   if (!t) return {}
   if (t.k === 'a') {
     const a = await kv.hget(K.admins, t.id)
-    if (a && a.active !== false && (a.tv || 0) === t.tv) return { admin: a }
+    if (a && a.active !== false && (a.tv || 0) === t.tv) return { admin: await touch(K.admins, a, req) }
   }
   if (t.k === 'u') {
     const u = await kv.hget(K.users, t.id)
-    if (u && !u.blocked && (u.tv || 0) === t.tv) return { user: u }
+    if (u && !u.blocked && (u.tv || 0) === t.tv) return { user: await touch(K.users, u, req) }
   }
   return {}
+}
+
+/** «آخرین بازدید»، IP و دستگاه — حداکثر هر ۵ دقیقه یک بار روی رکورد نوشته می‌شود */
+async function touch(key, rec, req) {
+  const now = Date.now()
+  if (now - (rec.lastSeenAt || 0) < 5 * 60 * 1000) return rec
+  const next = { ...rec, lastSeenAt: now, lastIp: ipOf(req), lastDevice: deviceOf(req.headers?.['user-agent']) }
+  try {
+    await kv.hset(key, rec.id, next)
+  } catch {}
+  return next
 }
 
 function needAdmin(ctx, perm) {
@@ -341,6 +356,7 @@ function logout(ctx) {
   const kind = ctx.body?.kind
   if (kind !== 'admin') setCookie(ctx, COOKIE.u, '', 0)
   if (kind !== 'user') setCookie(ctx, COOKIE.a, '', 0)
+  if (ctx.admin && kind !== 'user') ctx.audit = { action: 'auth.logout', summary: 'خروج از حساب مدیریت' }
   return { ok: true }
 }
 
@@ -393,7 +409,10 @@ async function adminSetup(ctx) {
     if (!process.env.ADMIN_KEY) fail(501, 'متغیر ADMIN_KEY را در تنظیمات ورسل بگذارید')
     if (!safeEqual(ctx.body?.setupKey || '', process.env.ADMIN_KEY)) fail(401, 'کلید راه‌اندازی اشتباه است')
   }
-  return adminSession(await makeAdmin({ ...ctx.body, role: 'owner' }), ctx)
+  const owner = await makeAdmin({ ...ctx.body, role: 'owner' })
+  ctx.auditActor = owner
+  ctx.audit = { action: 'auth.setup', target: owner.username, summary: 'راه‌اندازی پنل و ساخت حساب مالک' }
+  return adminSession(owner, ctx)
 }
 
 /** مدیر با نام کاربری یا شمارهٔ موبایل */
@@ -410,10 +429,29 @@ async function adminLogin(ctx) {
   const a = await findAdmin(ctx.body?.username)
   if (!a) {
     await burnTime(pw)
+    await audit(ctx.req, null, { action: 'auth.fail', username: str(ctx.body?.username, 40), summary: 'ورود ناموفق — حساب ناموجود', ok: false })
     fail(401, 'اطلاعات ورود اشتباه است')
   }
-  const next = await checkPassword(K.admins, a, pw)
-  if (next.active === false) fail(403, 'این حساب مدیر غیرفعال شده است')
+  return adminEnter(ctx, a, pw, 'پنل مدیریت')
+}
+
+/** رمز مدیر را بررسی می‌کند و ورود موفق/ناموفق را در گزارش ثبت می‌کند */
+async function adminEnter(ctx, a, pw, via) {
+  let next
+  try {
+    next = await checkPassword(K.admins, a, pw)
+  } catch (e) {
+    await audit(ctx.req, a, { action: 'auth.fail', summary: `ورود ناموفق (${via}) — ${e.message}`, ok: false })
+    throw e
+  }
+  if (next.active === false) {
+    await audit(ctx.req, a, { action: 'auth.fail', summary: 'تلاش ورود با حساب غیرفعال', ok: false })
+    fail(403, 'این حساب مدیر غیرفعال شده است')
+  }
+  next = { ...next, lastIp: ipOf(ctx.req), lastDevice: deviceOf(ctx.req.headers?.['user-agent']), lastSeenAt: Date.now(), logins: (next.logins || 0) + 1 }
+  await kv.hset(K.admins, next.id, next)
+  ctx.auditActor = next
+  ctx.audit = { action: 'auth.login', summary: `ورود به پنل از ${via}` }
   return adminSession(next, ctx)
 }
 
@@ -425,18 +463,30 @@ async function adminPassword(ctx) {
   if (!(await verifyPassword(ctx.body?.current || '', a.hash))) fail(401, 'رمز فعلی اشتباه است')
   const next = { ...a, hash: await hashPassword(strongEnough(ctx.body?.next, true)), tv: (a.tv || 0) + 1 }
   await kv.hset(K.admins, a.id, next)
+  ctx.auditActor = next
+  ctx.audit = { action: 'auth.password', summary: 'تغییر رمز خود (همهٔ نشست‌های دیگر بسته شد)' }
   return adminSession(next, ctx)
 }
 
 async function listAdmins(ctx) {
   needAdmin(ctx, 'admins')
-  const list = await kv.hvals(K.admins)
-  return { items: list.map(pub).sort((x, y) => x.createdAt - y.createdAt) }
+  const [list, stats, devices] = await Promise.all([kv.hvals(K.admins), auditStats(), push.listDevices()])
+  return {
+    items: list
+      .map((a) => ({
+        ...pub(a),
+        ...(stats[a.id] || { actions: 0, lastActionAt: 0, failedLogins: 0 }),
+        devices: devices.filter((d) => d.adminId === a.id).length,
+      }))
+      .sort((x, y) => x.createdAt - y.createdAt),
+  }
 }
 
 async function createAdmin(ctx) {
   needAdmin(ctx, 'admins')
-  return { admin: pub(await makeAdmin(ctx.body || {})) }
+  const created = await makeAdmin(ctx.body || {})
+  ctx.audit = { action: 'admin.create', target: created.username, summary: `ساخت مدیر «${created.name}» با نقش ${ROLES[created.role]?.label}` }
+  return { admin: pub(created) }
 }
 
 async function activeOwners() {
@@ -490,8 +540,20 @@ async function updateAdmin(ctx) {
     if (renamed) await kv.hdel(K.adminByName, next.username)
     fail(409, 'این شماره برای مدیر دیگری ثبت شده است')
   }
+  // خروج اجباری از همهٔ دستگاه‌ها
+  if (b.revoke) revoke = true
   if (revoke) next.tv = (a.tv || 0) + 1
   await kv.hset(K.admins, a.id, next)
+  const what = [
+    renamed && `نام کاربری ${a.username} ← ${next.username}`,
+    next.name !== a.name && 'نام نمایشی',
+    rephoned && 'شمارهٔ موبایل',
+    next.role !== a.role && `نقش ${ROLES[a.role]?.label} ← ${ROLES[next.role]?.label}`,
+    (next.active !== false) !== (a.active !== false) && (next.active === false ? 'غیرفعال‌سازی' : 'فعال‌سازی'),
+    b.password && 'تنظیم رمز تازه',
+    b.revoke && 'خروج اجباری از همهٔ دستگاه‌ها',
+  ].filter(Boolean)
+  if (what.length) ctx.audit = { action: b.revoke && what.length === 1 ? 'admin.revoke' : 'admin.update', target: next.username, summary: what.join('، ') }
   if (renamed) await kv.hdel(K.adminByName, a.username)
   if (rephoned && a.phone) await kv.hdel(K.adminByPhone, a.phone)
   return a.id === me.id ? adminSession(next, ctx) : { admin: pub(next) }
@@ -506,6 +568,7 @@ async function deleteAdmin(ctx) {
   await kv.hdel(K.admins, a.id)
   await kv.hdel(K.adminByName, a.username)
   if (a.phone) await kv.hdel(K.adminByPhone, a.phone)
+  ctx.audit = { action: 'admin.delete', target: a.username, summary: `حذف مدیر «${a.name}» (${ROLES[a.role]?.label})` }
   await removeAccountNotifications('admin', a.id)
   await push.unlinkAccount('admin', a.id)
   return { ok: true }
@@ -574,9 +637,7 @@ async function userLogin(ctx) {
       await burnTime(pw)
       fail(401, 'شماره یا رمز عبور اشتباه است')
     }
-    const next = await checkPassword(K.admins, a, pw)
-    if (next.active === false) fail(403, 'این حساب مدیر غیرفعال شده است')
-    return { adminSession: adminSession(next, ctx) }
+    return { adminSession: await adminEnter(ctx, a, pw, 'فرم ورود اپ') }
   }
 
   const [uid, aid] = await Promise.all([kv.hget(K.userByPhone, phone), kv.hget(K.adminByPhone, phone)])
@@ -590,14 +651,14 @@ async function userLogin(ctx) {
   if (a && u) {
     // رمز اشتباهِ مشتری نباید حساب مدیر را قفل کند؛ فقط بررسی بی‌صدا
     if (a.active !== false && !locked(a) && (await verifyPassword(pw, a.hash))) {
-      const next = { ...a, fails: 0, lockUntil: 0, lastLoginAt: Date.now() }
+      const next = { ...a, fails: 0, lockUntil: 0, lastLoginAt: Date.now(), lastIp: ipOf(ctx.req), lastDevice: deviceOf(ctx.req.headers?.['user-agent']), logins: (a.logins || 0) + 1 }
       await kv.hset(K.admins, a.id, next)
+      ctx.auditActor = next
+      ctx.audit = { action: 'auth.login', summary: 'ورود به پنل از فرم ورود اپ' }
       admin = adminSession(next, ctx)
     }
   } else if (a) {
-    const next = await checkPassword(K.admins, a, pw)
-    if (next.active === false) fail(403, 'این حساب مدیر غیرفعال شده است')
-    return { adminSession: adminSession(next, ctx) }
+    return { adminSession: await adminEnter(ctx, a, pw, 'فرم ورود اپ') }
   }
 
   let user = null
@@ -685,6 +746,15 @@ async function updateUser(ctx) {
   if (next.phone !== u.phone && !(await kv.hsetnx(K.userByPhone, next.phone, u.id))) fail(409, 'این شماره برای مشتری دیگری ثبت شده است')
   await kv.hset(K.users, u.id, next)
   if (next.phone !== u.phone) await kv.hdel(K.userByPhone, u.phone)
+  const changedFields = ['firstName', 'lastName', 'company', 'city', 'email'].filter((k) => (next[k] || '') !== (u[k] || ''))
+  const what = [
+    changedFields.length && 'مشخصات',
+    next.phone !== u.phone && `شماره ${u.phone} ← ${next.phone}`,
+    JSON.stringify(next.addresses) !== JSON.stringify(u.addresses) && 'نشانی‌ها',
+    b.blocked !== undefined && Boolean(b.blocked) !== Boolean(u.blocked) && (b.blocked ? 'مسدودسازی حساب' : 'رفع مسدودی'),
+    b.password && 'تنظیم رمز تازه',
+  ].filter(Boolean)
+  if (what.length) ctx.audit = { action: 'user.update', target: `${next.firstName} ${next.lastName} (${next.phone})`, summary: what.join('، ') }
   return { user: pub(next) }
 }
 
@@ -693,6 +763,7 @@ async function deleteUser(ctx) {
   const u = (await kv.hget(K.users, ctx.params.id)) || fail(404, 'مشتری پیدا نشد')
   await kv.hdel(K.users, u.id)
   await kv.hdel(K.userByPhone, u.phone)
+  ctx.audit = { action: 'user.delete', target: `${u.firstName} ${u.lastName} (${u.phone})`, summary: 'حذف حساب مشتری' }
   await removeAccountNotifications('user', u.id)
   await push.unlinkAccount('user', u.id)
   // سفارش‌ها و مشخصات ثبت‌شده روی فاکتور برای سوابق فروش حفظ می‌شوند.
@@ -850,6 +921,7 @@ async function updateOrder(ctx) {
     if (b.status && b.status !== o.status) {
       if (!ORDER_STATUS.some((s) => s.id === b.status)) fail(400, 'وضعیت نامعتبر است')
       next = { ...(await moveStatus(o, b.status, a.username)), adminNote: next.adminNote }
+      ctx.audit = { action: 'order.status', target: `سفارش ${o.code}`, summary: `${statusLabel(o.status)} ← ${statusLabel(b.status)}` }
       if (o.userId)
         await notify({
           audience: `user:${o.userId}`,
@@ -876,6 +948,7 @@ async function deleteOrder(ctx) {
   // سفارشی که هنوز ارسال نشده، موجودی‌اش را پس می‌دهد
   if (o.status === 'new' || o.status === 'confirmed') await adjustStock(o.items, +1)
   await kv.hdel(K.orders, o.id)
+  ctx.audit = { action: 'order.delete', target: `سفارش ${o.code}`, summary: `حذف سفارش ${o.customer.firstName} ${o.customer.lastName} — ${o.total}` }
   return { ok: true }
 }
 
@@ -909,12 +982,14 @@ async function putCoupon(ctx) {
   if (!coupon.value) fail(400, 'مقدار تخفیف را وارد کنید')
   if (coupon.type === 'percent' && coupon.value > 100) fail(400, 'درصد تخفیف حداکثر ۱۰۰ است')
   await kv.hset(K.coupons, code, coupon)
+  ctx.audit = { action: 'coupon.save', target: code, summary: `${prev ? 'ویرایش' : 'ساخت'} کد تخفیف — ${coupon.type === 'percent' ? coupon.value + '٪' : coupon.value}${coupon.active ? '' : ' (غیرفعال)'}` }
   return { coupon }
 }
 
 async function deleteCoupon(ctx) {
   needAdmin(ctx, 'coupons')
   await kv.hdel(K.coupons, str(ctx.params.code, 24).toUpperCase())
+  ctx.audit = { action: 'coupon.delete', target: str(ctx.params.code, 24).toUpperCase(), summary: 'حذف کد تخفیف' }
   return { ok: true }
 }
 
@@ -1061,6 +1136,11 @@ async function createNotif(ctx) {
   needAdmin(ctx, 'notify')
   const b = ctx.body || {}
   const item = await notify(await validateNotif(b), { push: b.push !== false, devices: b.devices })
+  ctx.audit = {
+    action: 'notify.send',
+    target: item.title,
+    summary: `اعلان به «${{ all: 'همه', users: 'همهٔ مشتریان', admins: 'مدیران' }[item.audience] || (item.audience.startsWith('user:') ? 'یک مشتری' : 'یک مدیر')}»${item.pushed?.targets ? ` — Push به ${item.pushed.sent} از ${item.pushed.targets} دستگاه` : ''}`,
+  }
   return { item }
 }
 
@@ -1071,6 +1151,7 @@ async function updateNotif(ctx) {
   if (ctx.body?.audience !== undefined && ctx.body.audience !== old.audience) fail(400, 'گیرنده اعلان ارسال‌شده قابل تغییر نیست')
   const item = { ...old, ...(await validateNotif({ ...old, ...ctx.body })), updatedAt: Date.now() }
   await kv.hset(K.notifs, item.id, item)
+  ctx.audit = { action: 'notify.edit', target: item.title, summary: old.title !== item.title ? `عنوان «${old.title}» ← «${item.title}»` : 'ویرایش متن/رسانه/دکمه‌ها' }
   return { item }
 }
 
@@ -1090,7 +1171,9 @@ async function restoreNotif(ctx) {
 
 async function deleteNotif(ctx) {
   needAdmin(ctx, 'notify')
+  const old = await kv.hget(K.notifs, ctx.params.id)
   await kv.hdel(K.notifs, ctx.params.id)
+  if (old) ctx.audit = { action: 'notify.delete', target: old.title, summary: 'حذف اعلان از مرکز اعلان همه' }
   return { ok: true }
 }
 
@@ -1119,6 +1202,64 @@ async function pushUnsubscribe(ctx) {
   return { ok: true }
 }
 
+/* دستگاه‌های متصل (اشتراک‌های Push) — نام صاحب هر دستگاه از هش مشتریان/مدیران */
+async function listDevices(ctx) {
+  needAdmin(ctx, 'notify')
+  const [devices, users, admins] = await Promise.all([push.listDevices(), kv.hvals(K.users), kv.hvals(K.admins)])
+  const u = new Map(users.map((x) => [x.id, x]))
+  const a = new Map(admins.map((x) => [x.id, x]))
+  return {
+    items: devices
+      .map((d) => ({
+        ...d,
+        browser: deviceOf(d.ua),
+        user: d.userId && u.get(d.userId) ? { id: d.userId, name: `${u.get(d.userId).firstName} ${u.get(d.userId).lastName}`, phone: u.get(d.userId).phone } : null,
+        admin: d.adminId && a.get(d.adminId) ? { id: d.adminId, name: a.get(d.adminId).name, username: a.get(d.adminId).username } : null,
+      }))
+      .sort((x, y) => (y.seenAt || 0) - (x.seenAt || 0)),
+  }
+}
+
+const deviceName = (d) => `${d.label || deviceOf(d.ua)} (${d.device})`
+
+async function patchDevice(ctx) {
+  needAdmin(ctx, 'notify')
+  const d = (await push.updateDevice(ctx.params.id, ctx.body || {})) || fail(404, 'دستگاه پیدا نشد')
+  if (ctx.body?.blocked !== undefined)
+    ctx.audit = { action: d.blocked ? 'device.block' : 'device.unblock', target: deviceName(d), summary: d.blocked ? 'قطع ارسال اعلان به این دستگاه' : 'فعال‌سازی دوبارهٔ اعلان این دستگاه' }
+  else if (ctx.body?.label !== undefined) ctx.audit = { action: 'device.rename', target: deviceName(d), summary: 'نام‌گذاری دستگاه' }
+  return { ok: true }
+}
+
+async function deleteDevice(ctx) {
+  needAdmin(ctx, 'notify')
+  const d = (await push.removeDevice(ctx.params.id)) || fail(404, 'دستگاه پیدا نشد')
+  ctx.audit = { action: 'device.delete', target: deviceName(d), summary: 'حذف اشتراک اعلان (با باز کردن دوبارهٔ اپ و اجازهٔ اعلان، دوباره ثبت می‌شود)' }
+  return { ok: true }
+}
+
+async function testDevice(ctx) {
+  const me = needAdmin(ctx, 'notify')
+  const r = await push.testDevice(ctx.params.id, {
+    id: newId('t'),
+    type: 'info',
+    title: str(ctx.body?.title, 120) || 'اعلان آزمایشی',
+    body: str(ctx.body?.body, 400) || `این دستگاه اعلان‌ها را درست دریافت می‌کند. (ارسال از ${me.name})`,
+    link: '/',
+  })
+  if (!r) fail(404, 'دستگاه پیدا نشد')
+  if (r.blocked) fail(400, 'این دستگاه غیرفعال است؛ اول فعالش کنید')
+  ctx.audit = { action: 'device.test', target: ctx.params.id.slice(0, 8), summary: r.sent ? 'اعلان آزمایشی رسید' : 'اعلان آزمایشی نرسید' }
+  if (!r.sent) fail(502, 'ارسال به این دستگاه ناموفق بود؛ احتمالاً اجازهٔ اعلان در مرورگر آن برداشته شده است')
+  return { ok: true }
+}
+
+/* گزارش فعالیت — فقط مالک (نقش admins) */
+async function getAudit(ctx) {
+  needAdmin(ctx, 'admins')
+  return readAudit(ctx.query)
+}
+
 async function pushStats(ctx) {
   needAdmin(ctx, 'notify')
   return push.stats()
@@ -1139,6 +1280,11 @@ const ROUTES = [
   ['POST', 'push/subscribe', pushSubscribe],
   ['POST', 'push/unsubscribe', pushUnsubscribe],
   ['GET', 'push/stats', pushStats],
+  ['GET', 'push/devices', listDevices],
+  ['PATCH', 'push/devices/:id', patchDevice],
+  ['DELETE', 'push/devices/:id', deleteDevice],
+  ['POST', 'push/devices/:id/test', testDevice],
+  ['GET', 'audit', getAudit],
 
   ['GET', 'auth/admin/status', adminStatus],
   ['POST', 'auth/admin/setup', adminSetup],
@@ -1231,6 +1377,9 @@ export async function handle(req, res) {
     }
     const ctx = { req, body, params: route.params, query: Object.fromEntries(url.searchParams), cookies: [], ...(await who(req)) }
     const out = await route.fn(ctx, res)
+    // هر کار موفقی که مدیر انجام داده و هندلرش ctx.audit گذاشته، در گزارش می‌نشیند
+    const actor = ctx.auditActor || ctx.admin
+    if (ctx.audit && actor) await audit(req, actor, ctx.audit)
     if (out !== RAW) send(res, 200, out, ctx.cookies)
   } catch (e) {
     if (e instanceof HttpError) return send(res, e.status, { error: e.message, ...e.extra })

@@ -122,4 +122,21 @@ export const kv = {
     if (hasRedis) return Number(await redis(['HLEN', key])) || 0
     return Object.keys((await load())[key] || {}).length
   },
+  /** افزودن به ابتدای فهرست و بریدن به max عضو (برای گزارش فعالیت) */
+  async lpushCapped(key, value, max) {
+    guard()
+    if (hasRedis) {
+      await redis(['LPUSH', key, JSON.stringify(value)])
+      return redis(['LTRIM', key, 0, max - 1])
+    }
+    const db = await load()
+    db[key] = [value, ...(Array.isArray(db[key]) ? db[key] : [])].slice(0, max)
+    await save()
+  },
+  async lrange(key, start, stop) {
+    guard()
+    if (hasRedis) return ((await redis(['LRANGE', key, start, stop])) || []).map(parse)
+    const list = (await load())[key]
+    return Array.isArray(list) ? list.slice(start, stop < 0 ? undefined : stop + 1) : []
+  },
 }
