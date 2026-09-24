@@ -121,14 +121,18 @@ export async function pushTo(n, { devices } = {}) {
   let failed = 0
 
   const one = async (s) => {
+    // اعلان مدیر روی دستگاهی که هم مشتری است، باید پنل را باز کند
+    const asAdmin = toAdmin || (!s.userId && s.adminId && n.type === 'order')
+    const actions = (n.actions || []).slice(0, 2)
     const payload = JSON.stringify({
       id: n.id,
       title: n.title,
       body: n.body,
       type: n.type,
       image: n.image || undefined,
-      // اعلان مدیر روی دستگاهی که هم مشتری است، باید پنل را باز کند
-      url: urlFor(n.link, toAdmin || (!s.userId && s.adminId && n.type === 'order')),
+      url: urlFor(n.link || actions[0]?.link, asAdmin),
+      // دکمه‌های روی خود اعلان (اندروید، کروم و اج دسکتاپ)
+      actions: actions.map((a, i) => ({ action: `a${i}`, title: a.label, url: urlFor(a.link, asAdmin) })),
     })
     try {
       await wp.sendNotification({ endpoint: s.endpoint, keys: s.keys }, payload, {

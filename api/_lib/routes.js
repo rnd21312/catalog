@@ -942,7 +942,9 @@ async function notify(n, { push: doPush = true, devices } = {}) {
     title: str(n.title, 120),
     body: str(n.body, 1000),
     link: str(n.link, 300),
-    image: str(n.image, 300),
+    image: str(n.image, 400),
+    media: str(n.media, 400),
+    actions: arr(n.actions).slice(0, 2),
     until: Number(n.until) || null,
   }
   await kv.hset(K.notifs, item.id, item)
@@ -1024,9 +1026,35 @@ async function validateNotif(b) {
     if (!m || !(await kv.hget(m[1] === 'user' ? K.users : K.admins, m[2]))) fail(400, 'گیرنده اعلان پیدا نشد')
   }
   if (b.until != null && (!Number.isFinite(Number(b.until)) || Number(b.until) <= Date.now())) fail(400, 'زمان انقضا باید در آینده باشد')
-  const link = str(b.link, 300)
-  if (link && !/^(https?:\/\/|\/(?!\/)|order:|cat:|product:)/.test(link)) fail(400, 'لینک اعلان معتبر نیست')
-  return { title: str(b.title, 120), body: str(b.body, 1000), type: b.type || 'info', audience, link, image: str(b.image, 300), until: Number(b.until) || null }
+  const link = notifLink(b.link, 'لینک اعلان معتبر نیست')
+  // تصویر: آپلودشده روی همین سایت یا آدرس https (برای اعلان گوشی هم «تصویر بزرگ» می‌شود)
+  const image = str(b.image, 400)
+  if (image && !/^(\/api\/img\/[\w-]+|https:\/\/\S+)$/.test(image)) fail(400, 'آدرس تصویر اعلان معتبر نیست')
+  // چندرسانه‌ای: فایل ویدیو/صدا با https، یا لینک یوتیوب/آپارات (فقط این دو برای قاب جاسازی)
+  const media = str(b.media, 400)
+  if (media && mediaKind(media) === null) fail(400, 'رسانه باید لینک ویدیو/صدای mp4، webm، mp3 یا لینک یوتیوب/آپارات باشد')
+  // حداکثر دو دکمه — اعلان‌های Push اندروید و کروم هم دقیقاً دو دکمه نشان می‌دهند
+  const actions = arr(b.actions)
+    .slice(0, 2)
+    .map((a) => ({ label: str(a?.label, 24), link: notifLink(a?.link, 'لینک دکمهٔ اعلان معتبر نیست') }))
+    .filter((a) => a.label && a.link)
+  return { title: str(b.title, 120), body: str(b.body, 1000), type: b.type || 'info', audience, link, image, media, actions, until: Number(b.until) || null }
+}
+
+function notifLink(v, msg) {
+  const link = str(v, 300)
+  if (link && !/^(https?:\/\/\S+|\/(?!\/)\S*|order:[\w-]+|cat:[\w-]+|product:[\w-]+)$/.test(link)) fail(400, msg)
+  return link
+}
+
+/** 'video' | 'audio' | 'youtube' | 'aparat' | null — همان منطق در Notifications.jsx */
+function mediaKind(url) {
+  if (!/^https:\/\/\S+$/.test(url)) return null
+  if (/^https:\/\/(www\.|m\.)?(youtube\.com\/(watch\?v=|shorts\/|embed\/)|youtu\.be\/)[\w-]{6,}/.test(url)) return 'youtube'
+  if (/^https:\/\/(www\.)?aparat\.com\/(v\/|video\/video\/embed\/videohash\/)[\w-]+/.test(url)) return 'aparat'
+  if (/\.(mp4|webm|mov|m4v)(\?\S*)?$/i.test(url)) return 'video'
+  if (/\.(mp3|m4a|ogg|oga|wav|aac)(\?\S*)?$/i.test(url)) return 'audio'
+  return null
 }
 
 async function createNotif(ctx) {

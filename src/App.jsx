@@ -160,7 +160,11 @@ export default function App() {
   }, [])
 
   useEffect(() => () => clearTimeout(toastTimer.current), [])
-  useEffect(() => setSyncErrorHandler((m) => toast(`ذخیره روی سرور ناموفق بود: ${m}`)), [toast])
+  // بدنهٔ آکولاددار: setSyncErrorHandler خودِ تابع را برمی‌گرداند و React آن را cleanup می‌پنداشت
+  // (توست «ذخیره ناموفق: undefined» در هر بار mount)
+  useEffect(() => {
+    setSyncErrorHandler((m) => toast(`ذخیره روی سرور ناموفق بود: ${m}`))
+  }, [toast])
 
   /* لینک مستقیم: ?p=محصول (PDF، اشتراک، اعلان) و ?cat=دسته (بنر، اعلان).
      ?order= را صفحه‌های حساب و پنل خودشان می‌خوانند. */

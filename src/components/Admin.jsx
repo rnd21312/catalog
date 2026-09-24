@@ -5,7 +5,7 @@ import { go as navTo } from '../lib/nav.js'
 import { retrySync, useSyncStatus } from '../lib/store.js'
 import { can, isAvailable, ORDER_STATUS, ROLES, stockOf } from '../lib/shared.js'
 import { Icon, Sheet } from './ui.jsx'
-import { NotifList, PushToggle, useNotifications } from './Notifications.jsx'
+import { NotifList, openNotifLink, PushToggle, useNotifications } from './Notifications.jsx'
 import { PermissionsSheet, usePermissionPrompt } from './Permissions.jsx'
 import { PasswordForm } from './Account.jsx'
 import AdminOrders from './AdminOrders.jsx'
@@ -20,21 +20,45 @@ import AdminSettings from './AdminSettings.jsx'
    دسترسی واقعی را سرور کنترل می‌کند؛ پنهان‌کردن منو فقط برای راحتی است. */
 
 const SECTIONS = [
-  { id: 'dashboard', label: 'داشبورد', icon: 'chart' },
-  { id: 'orders', label: 'سفارش‌ها', icon: 'bag', perm: 'orders' },
-  { id: 'products', label: 'محصولات و موجودی', icon: 'box', perm: 'catalog' },
-  { id: 'categories', label: 'دسته‌بندی‌ها', icon: 'grid', perm: 'catalog' },
-  { id: 'discounts', label: 'تخفیف و کوپن', icon: 'percent', perm: ['catalog', 'coupons'] },
-  { id: 'banners', label: 'بنرها', icon: 'image', perm: 'content' },
-  { id: 'popups', label: 'پاپ‌آپ تبلیغاتی', icon: 'layers', perm: 'content' },
-  { id: 'notify', label: 'اعلان‌ها', icon: 'megaphone', perm: 'notify' },
-  { id: 'users', label: 'مشتریان', icon: 'users', perm: 'users' },
-  { id: 'admins', label: 'مدیران', icon: 'shield', perm: 'admins' },
-  { id: 'pages', label: 'صفحهٔ شرایط', icon: 'file', perm: 'content' },
-  { id: 'settings', label: 'تنظیمات فروشگاه', icon: 'gear', perm: 'content' },
+  { id: 'dashboard', label: 'داشبورد', short: 'خانه', icon: 'chart', group: 'sales' },
+  { id: 'orders', label: 'سفارش‌ها', short: 'سفارش', icon: 'bag', perm: 'orders', group: 'sales' },
+  { id: 'users', label: 'مشتریان', short: 'مشتری', icon: 'users', perm: 'users', group: 'sales' },
+  { id: 'products', label: 'محصولات و موجودی', short: 'محصول', icon: 'box', perm: 'catalog', group: 'catalog' },
+  { id: 'categories', label: 'دسته‌بندی‌ها', icon: 'grid', perm: 'catalog', group: 'catalog' },
+  { id: 'discounts', label: 'تخفیف و کوپن', icon: 'percent', perm: ['catalog', 'coupons'], group: 'catalog' },
+  { id: 'notify', label: 'اعلان‌ها', short: 'اعلان', icon: 'megaphone', perm: 'notify', group: 'content' },
+  { id: 'banners', label: 'بنرها', icon: 'image', perm: 'content', group: 'content' },
+  { id: 'popups', label: 'پاپ‌آپ تبلیغاتی', icon: 'layers', perm: 'content', group: 'content' },
+  { id: 'pages', label: 'صفحهٔ شرایط', icon: 'file', perm: 'content', group: 'content' },
+  { id: 'admins', label: 'مدیران', icon: 'shield', perm: 'admins', group: 'system' },
+  { id: 'settings', label: 'تنظیمات فروشگاه', icon: 'gear', perm: 'content', group: 'system' },
 ]
+const GROUPS = { sales: 'فروش', catalog: 'کاتالوگ', content: 'محتوا و اطلاع‌رسانی', system: 'سیستم' }
+// نوار پایین موبایل: پرکاربردترین بخش‌هایی که نقش اجازه دارد + «منو»
+const TAB_ORDER = ['dashboard', 'orders', 'products', 'notify', 'users']
 
 const allowed = (role, perm) => !perm || [].concat(perm).some((p) => can(role, p))
+
+/** فهرست گروه‌بندی‌شدهٔ بخش‌ها — سایدبار دسکتاپ و منوی موبایل */
+function SectionList({ sections, active, onPick, tiles }) {
+  return Object.entries(GROUPS).map(([g, label]) => {
+    const items = sections.filter((s) => s.group === g)
+    if (!items.length) return null
+    return (
+      <div key={g} className="navgroup">
+        <small>{label}</small>
+        <div className={tiles ? 'navtiles' : 'navlist'}>
+          {items.map((s) => (
+            <button key={s.id} className={s.id === active.id ? 'on' : ''} onClick={() => onPick(s.id)} aria-current={s.id === active.id ? 'page' : undefined}>
+              <Icon name={s.icon} size={tiles ? 20 : 17} />
+              <span>{s.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    )
+  })
+}
 
 /* --------------------------------------------------------- ورود / راه‌اندازی */
 function Gate({ toast, storeName }) {
@@ -398,50 +422,81 @@ export default function Admin({ catalog, toast }) {
     if (l.startsWith('order:') && can(admin.role, 'orders')) {
       setFocusOrder(l.slice(6))
       go('orders')
-    }
+    } else if (!l.startsWith('order:')) openNotifLink(l)
   }
 
   const props = { catalog, toast, admin }
+  const initial = (admin.name || admin.username || 'م')[0]
+  const tabs = TAB_ORDER.map((id) => sections.find((s) => s.id === id)).filter(Boolean).slice(0, 4)
+  const pick = (id) => {
+    setSheet(null)
+    go(id)
+  }
+  const logout = () => {
+    setSheet(null)
+    auth.adminLogout()
+    toast('از پنل مدیریت خارج شدید')
+  }
 
   return (
     <div className="admin">
+      {/* دسکتاپ: سایدبار ثابت با گروه‌ها، پروفایل و خروج */}
       <aside className="admin__nav">
         <div className="admin__brand">
-          <div className="avatar">{(catalog.settings.storeName || 'P')[0]}</div>
+          {catalog.settings.logo ? <img src={catalog.settings.logo} alt="" className="admin__logo" /> : <div className="avatar">{(catalog.settings.storeName || 'P')[0]}</div>}
           <div>
             <b>{catalog.settings.storeName}</b>
             <small>پنل مدیریت</small>
           </div>
         </div>
-        <nav>
-          {sections.map((s) => (
-            <button key={s.id} className={s.id === active.id ? 'on' : ''} onClick={() => go(s.id)}>
-              <Icon name={s.icon} size={17} />
-              <span>{s.label}</span>
-            </button>
-          ))}
+        <nav aria-label="بخش‌های پنل">
+          <SectionList sections={sections} active={active} onPick={go} />
         </nav>
-        <a className="admin__shop" href="/" onClick={(e) => (e.preventDefault(), navTo('/'))}>
-          <Icon name="house" size={16} />
-          مشاهدهٔ فروشگاه
-        </a>
+        <div className="admin__foot">
+          <a className="admin__shop" href="/" onClick={(e) => (e.preventDefault(), navTo('/'))}>
+            <Icon name="house" size={16} />
+            مشاهدهٔ فروشگاه
+          </a>
+          <button className="admin__meline" onClick={() => setSheet('me')}>
+            <span className="avatar avatar--sm">{initial}</span>
+            <span>
+              <b>{admin.name}</b>
+              <small>{ROLES[admin.role]?.label}</small>
+            </span>
+          </button>
+          <button className="btn btn--danger btn--sm btn--block" onClick={logout}>
+            <Icon name="logout" size={15} />
+            خروج از حساب
+          </button>
+        </div>
       </aside>
+
+      {/* موبایل: نوار بالا با عنوان بخش */}
+      <header className="admin__bar">
+        <button className="iconbtn" onClick={() => setSheet('menu')} aria-label="منوی پنل" aria-expanded={sheet === 'menu'}>
+          <Icon name="menu" size={20} />
+        </button>
+        <div className="admin__bartitle">
+          <b>{active.label}</b>
+          <small>{catalog.settings.storeName} · پنل مدیریت</small>
+        </div>
+        <button className="iconbtn" onClick={() => setSheet('notifs')} aria-label="اعلان‌ها">
+          <Icon name="bell" size={19} />
+          {notifs.unread > 0 && <span className="dot-badge num">{toFa(notifs.unread)}</span>}
+        </button>
+        <button className="admin__avatar" onClick={() => setSheet('me')} aria-label={`حساب من: ${admin.name}`}>
+          <span className="avatar avatar--sm">{initial}</span>
+        </button>
+      </header>
 
       <div className="admin__main">
         <header className="admin__top">
           <h1 className="display">{active.label}</h1>
           <div className="admin__tools">
             <SyncBadge />
-            <button className="iconbtn" onClick={() => setSheet('notifs')} aria-label="اعلان‌ها">
+            <button className="iconbtn admin__deskonly" onClick={() => setSheet('notifs')} aria-label="اعلان‌ها">
               <Icon name="bell" size={19} />
               {notifs.unread > 0 && <span className="dot-badge num">{toFa(notifs.unread)}</span>}
-            </button>
-            <button className="admin__me" onClick={() => setSheet('me')}>
-              <span className="avatar avatar--sm">{(admin.name || admin.username)[0]}</span>
-              <span>
-                <b>{admin.name}</b>
-                <small>{ROLES[admin.role]?.label}</small>
-              </span>
             </button>
           </div>
         </header>
@@ -461,6 +516,48 @@ export default function Admin({ catalog, toast }) {
           {active.id === 'settings' && <AdminSettings {...props} />}
         </div>
       </div>
+
+      {/* موبایل: نوار پایین — چهار بخش پرکاربرد + منو */}
+      <nav className="admin__tabs" aria-label="بخش‌های اصلی">
+        {tabs.map((s) => (
+          <button key={s.id} className={s.id === active.id ? 'on' : ''} onClick={() => go(s.id)} aria-current={s.id === active.id ? 'page' : undefined}>
+            <Icon name={s.icon} size={20} />
+            <span>{s.short || s.label}</span>
+          </button>
+        ))}
+        <button className={sheet === 'menu' || !tabs.includes(active) ? 'on' : ''} onClick={() => setSheet('menu')}>
+          <Icon name="menu" size={20} />
+          <span>منو</span>
+        </button>
+      </nav>
+
+      <Sheet open={sheet === 'menu'} onClose={() => setSheet(null)} title="منوی پنل">
+        <div className="sheet__scroll">
+          <button className="admin__profile" data-stagger onClick={() => setSheet('me')}>
+            <span className="avatar">{initial}</span>
+            <span>
+              <b>{admin.name}</b>
+              <small>
+                {ROLES[admin.role]?.label} · <span dir="ltr">@{admin.username}</span>
+              </small>
+            </span>
+            <Icon name="chevron" size={14} style={{ transform: 'scaleX(-1)', opacity: 0.5 }} />
+          </button>
+          <div data-stagger>
+            <SectionList sections={sections} active={active} onPick={pick} tiles />
+          </div>
+          <div className="admin__menufoot" data-stagger>
+            <button className="btn btn--light btn--block" onClick={() => (setSheet(null), navTo('/'))}>
+              <Icon name="house" size={16} />
+              مشاهدهٔ فروشگاه
+            </button>
+            <button className="btn btn--danger btn--block" onClick={logout}>
+              <Icon name="logout" size={16} />
+              خروج از حساب مدیریت
+            </button>
+          </div>
+        </div>
+      </Sheet>
 
       <Sheet open={sheet === 'notifs'} onClose={() => setSheet(null)} title="اعلان‌های مدیریت">
         <AdminNotifSheet notifs={notifs} onLink={openLink} />
@@ -486,12 +583,20 @@ export default function Admin({ catalog, toast }) {
 
       <Sheet open={sheet === 'me'} onClose={() => setSheet(null)} title="حساب من">
         <div className="sheet__scroll">
-          <div className="infocard" data-stagger>
-            <b>{admin.name}</b>
-            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-              <span dir="ltr">@{admin.username}</span> · {ROLES[admin.role]?.label}
-            </div>
+          <div className="admin__profile admin__profile--static" data-stagger>
+            <span className="avatar">{initial}</span>
+            <span>
+              <b>{admin.name}</b>
+              <small>
+                {ROLES[admin.role]?.label} · <span dir="ltr">@{admin.username}</span>
+                {admin.phone ? <span className="num"> · {toFa(admin.phone)}</span> : null}
+              </small>
+            </span>
           </div>
+          <button className="btn btn--danger btn--block" style={{ marginTop: 12 }} data-stagger onClick={logout}>
+            <Icon name="logout" size={17} />
+            خروج از حساب مدیریت
+          </button>
           <div className="steplabel" data-stagger>
             <span>
               <Icon name="lock" size={12} />
@@ -501,19 +606,6 @@ export default function Admin({ catalog, toast }) {
           <div data-stagger>
             <PasswordForm onSubmit={auth.adminPassword} toast={toast} hint="۸ نویسه، حرف و عدد" />
           </div>
-          <button
-            className="btn btn--light btn--block"
-            style={{ marginTop: 18 }}
-            data-stagger
-            onClick={() => {
-              setSheet(null)
-              auth.adminLogout()
-              toast('از پنل خارج شدید')
-            }}
-          >
-            <Icon name="logout" size={17} />
-            خروج از پنل
-          </button>
         </div>
       </Sheet>
     </div>

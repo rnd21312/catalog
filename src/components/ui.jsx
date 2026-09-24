@@ -311,7 +311,17 @@ export function ImagePick({ value, onChange, max = 900, opaque = true, label = '
     if (!f) return
     setBusy(true)
     try {
-      onChange(await uploadImage(await fileToImage(f, max, opaque)))
+      // GIF متحرک از بوم (canvas) رد نمی‌شود — وگرنه فقط فریم اول می‌ماند
+      const gif = f.type === 'image/gif' && f.size <= 900_000
+      const data = gif
+        ? await new Promise((ok, bad) => {
+            const r = new FileReader()
+            r.onload = () => ok(r.result)
+            r.onerror = () => bad(new Error('خواندن فایل ناموفق بود'))
+            r.readAsDataURL(f)
+          })
+        : await fileToImage(f, max, opaque)
+      onChange(await uploadImage(data))
     } catch (ex) {
       toast?.(ex.message || 'آپلود تصویر ناموفق بود')
     }

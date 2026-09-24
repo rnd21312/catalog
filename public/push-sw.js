@@ -17,7 +17,8 @@ self.addEventListener('push', (event) => {
     tag: d.id || undefined,
     dir: 'rtl',
     lang: 'fa',
-    data: { url: d.url || '/' },
+    data: { url: d.url || '/', actions: (d.actions || []).map((a) => a.url) },
+    actions: (d.actions || []).slice(0, 2).map((a) => ({ action: a.action, title: a.title })),
     vibrate: [90, 40, 90],
     // اعلان سفارش تا وقتی مدیر نبیندش روی صفحه می‌ماند
     requireInteraction: d.type === 'order',
@@ -35,7 +36,10 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  const url = new URL(event.notification.data?.url || '/', self.location.origin).href
+  // دکمهٔ روی اعلان (a0 / a1) → لینک همان دکمه؛ وگرنه لینک اصلی اعلان
+  const data = event.notification.data || {}
+  const pick = /^a(\d)$/.exec(event.action || '')
+  const url = new URL((pick && data.actions?.[pick[1]]) || data.url || '/', self.location.origin).href
   event.waitUntil(
     (async () => {
       const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })

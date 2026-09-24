@@ -310,4 +310,41 @@ assert.equal(got.status, 200)
   assert.equal((await call('GET', 'auth/admin/me', null, changed.data.token)).data.admin.username, 'new_boss')
 }
 
+/* --- اعلان چندرسانه‌ای: تصویر، ویدیو و دکمه --- */
+{
+  const boss = (await call('POST', 'auth/admin/login', { username: 'new_boss', password: 'secret123' })).data.token
+  const good = await call(
+    'POST',
+    'notifications',
+    {
+      title: 'ویدیوی تازه',
+      image: '/api/img/habc123',
+      media: 'https://youtu.be/dQw4w9WgXcQ',
+      actions: [
+        { label: 'خرید', link: 'cat:toys' },
+        { label: 'تماس', link: '/terms' },
+        { label: 'سومی', link: '/' },
+      ],
+      push: false,
+    },
+    boss,
+  )
+  assert.equal(good.status, 200)
+  assert.equal(good.data.item.actions.length, 2, 'حداکثر دو دکمه')
+  assert.equal(good.data.item.media, 'https://youtu.be/dQw4w9WgXcQ')
+  assert.equal((await call('POST', 'notifications', { title: 'x', media: 'https://evil.example/page' }, boss)).status, 400, 'فقط ویدیو/صدا یا یوتیوب/آپارات')
+  assert.equal((await call('POST', 'notifications', { title: 'x', media: 'http://a.com/v.mp4' }, boss)).status, 400, 'فقط https')
+  assert.equal((await call('POST', 'notifications', { title: 'x', image: 'javascript:alert(1)' }, boss)).status, 400)
+  assert.equal((await call('POST', 'notifications', { title: 'x', actions: [{ label: 'بد', link: 'javascript:alert(1)' }] }, boss)).status, 400)
+  assert.equal((await call('POST', 'notifications', { title: 'x', media: 'https://cdn.site.com/a.mp3' }, boss)).status, 200)
+  // ویرایش: دکمه‌ها و رسانه اصلاح‌پذیرند، گیرنده نه
+  const id = good.data.item.id
+  const ed = await call('PATCH', `notifications/${id}`, { title: 'ویدیوی اصلاح‌شده', actions: [{ label: 'مشاهده', link: 'product:p1' }], media: '' }, boss)
+  assert.equal(ed.status, 200)
+  assert.equal(ed.data.item.actions.length, 1)
+  assert.equal(ed.data.item.media, '')
+  assert.ok(ed.data.item.updatedAt)
+  assert.equal((await call('PATCH', `notifications/${id}`, { audience: 'users' }, boss)).status, 400)
+}
+
 console.log('api: همه بررسی‌ها گذشت ✓')

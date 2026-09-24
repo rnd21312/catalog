@@ -4,7 +4,7 @@ import { price, toFa } from '../lib/format.js'
 import { go } from '../lib/nav.js'
 import { ORDER_STATUS, ROLES } from '../lib/shared.js'
 import AddressForm, { addressLine, emptyAddress } from './AddressForm.jsx'
-import { NotifList, PushToggle, fmtWhen } from './Notifications.jsx'
+import { NotifList, PushToggle, fmtWhen, openNotifLink } from './Notifications.jsx'
 import { Empty, Icon, Sheet, SkeletonRows } from './ui.jsx'
 import InvoiceButton from './Invoice.jsx'
 
@@ -484,16 +484,22 @@ function AdminShortcut() {
   const admin = useSession('admin')?.admin
   if (!admin) return null
   return (
-    <button className="termslink" style={{ marginBottom: 14 }} onClick={() => go('/admin')}>
-      <Icon name="shield" size={17} />
-      <span>
-        <b>پنل مدیریت</b>
-        <small>
-          {admin.name} · {ROLES[admin.role]?.label}
-        </small>
-      </span>
-      <Icon name="chevron" size={14} style={{ transform: 'scaleX(-1)', opacity: 0.4 }} />
-    </button>
+    <div className="adminshort">
+      <button className="termslink" onClick={() => go('/admin')}>
+        <Icon name="shield" size={17} />
+        <span>
+          <b>پنل مدیریت</b>
+          <small>
+            {admin.name} · {ROLES[admin.role]?.label}
+          </small>
+        </span>
+        <Icon name="chevron" size={14} style={{ transform: 'scaleX(-1)', opacity: 0.4 }} />
+      </button>
+      <button className="btn btn--light btn--sm" onClick={auth.adminLogout} aria-label="خروج از حساب مدیریت">
+        <Icon name="logout" size={15} />
+        خروج مدیر
+      </button>
+    </div>
   )
 }
 
@@ -557,7 +563,7 @@ export default function Account({ catalog, toast, onReorder, notifs, onInstall }
         {tab === 'notifs' && (
           <>
             <PushToggle onInstall={onInstall} />
-            <NotifList items={notifs.items} seen={seenAt} onDismiss={notifs.dismiss} onRestore={notifs.restore} onLink={(link) => link.startsWith('order:') ? go(`/account?order=${encodeURIComponent(link.slice(6))}`) : /^https?:\/\//.test(link) ? window.open(link, '_blank', 'noopener') : link.startsWith('/') && go(link)} />
+            <NotifList items={notifs.items} seen={seenAt} onDismiss={notifs.dismiss} onRestore={notifs.restore} onLink={openNotifLink} />
           </>
         )}
         {tab === 'security' && (

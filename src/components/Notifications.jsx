@@ -118,50 +118,161 @@ export function useNotifications(mode) {
   return { items, seen, unread, markSeen, reload: load, mode, dismiss, restore }
 }
 
+/** مقصد لینک اعلان یا دکمهٔ اعلان: cat: | product: | order: | /مسیر | https://… */
+export function openNotifLink(l) {
+  const link = String(l || '')
+  if (/^https?:\/\//.test(link)) return window.open(link, '_blank', 'noopener')
+  if (link.startsWith('order:')) return go(`/account?order=${encodeURIComponent(link.slice(6))}`)
+  if (link.startsWith('cat:')) return go(`/?cat=${encodeURIComponent(link.slice(4))}`)
+  if (link.startsWith('product:')) return go(`/?p=${encodeURIComponent(link.slice(8))}`)
+  if (link.startsWith('/')) go(link)
+}
+
+/* ---------------- رسانهٔ اعلان ----------------
+   فایل ویدیو/صدا مستقیم پخش می‌شود؛ از سرویس‌ها فقط یوتیوب و آپارات در قاب جاسازی
+   می‌شوند (همان فهرست سفید سرور) تا هیچ صفحهٔ دلخواهی داخل اپ باز نشود. */
+export function mediaOf(url) {
+  const u = String(url || '')
+  if (!/^https:\/\//.test(u)) return null
+  const yt = /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([\w-]{6,})/.exec(u)
+  if (yt) return { kind: 'embed', src: `https://www.youtube-nocookie.com/embed/${yt[1]}` }
+  const ap = /aparat\.com\/(?:v\/|video\/video\/embed\/videohash\/)([\w-]+)/.exec(u)
+  if (ap) return { kind: 'embed', src: `https://www.aparat.com/video/video/embed/videohash/${ap[1]}/vt/frame` }
+  if (/\.(mp4|webm|mov|m4v)(\?\S*)?$/i.test(u)) return { kind: 'video', src: u }
+  if (/\.(mp3|m4a|ogg|oga|wav|aac)(\?\S*)?$/i.test(u)) return { kind: 'audio', src: u }
+  return null
+}
+
+function NotifMedia({ url, poster }) {
+  const m = mediaOf(url)
+  if (!m) return null
+  if (m.kind === 'video') return <video className="notif__video" src={m.src} poster={poster || undefined} controls playsInline preload="metadata" />
+  if (m.kind === 'audio') return <audio className="notif__audio" src={m.src} controls preload="none" />
+  return (
+    <div className="notif__embed">
+      <iframe
+        src={m.src}
+        title="ویدیوی اعلان"
+        loading="lazy"
+        allow="fullscreen; picture-in-picture; encrypted-media"
+        allowFullScreen
+        sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+      />
+    </div>
+  )
+}
+
+/** محتوای یک اعلان — در فهرست کاربر، پنل مدیر و پیش‌نمایش سازندهٔ اعلان یکسان است */
+export function NotifContent({ n, onLink }) {
+  const actions = (n.actions || []).filter((a) => a?.label && a?.link)
+  const media = mediaOf(n.media)
+  return (
+    <div className="notif__body">
+      <div className="notif__top">
+        <b>{n.title || 'عنوان اعلان'}</b>
+        <span>{fmtWhen(n.createdAt || Date.now())}</span>
+      </div>
+      {n.body && <p>{n.body}</p>}
+      {n.updatedAt && <small className="notif__edited">ویرایش‌شده · {fmtWhen(n.updatedAt)}</small>}
+      {/* اگر ویدیو فایل است، تصویر پوستر آن می‌شود و جدا تکرار نمی‌شود */}
+      {n.image && media?.kind !== 'video' && <Img src={n.image} alt="" className="notif__img" />}
+      {media && <NotifMedia url={n.media} poster={n.image} />}
+      {(actions.length > 0 || (n.link && onLink)) && (
+        <div className="notif__actions">
+          {actions.length
+            ? actions.map((a, i) => (
+                <button key={i} type="button" className={`notif__action ${i ? '' : 'notif__action--main'}`} onClick={() => onLink?.(a.link)}>
+                  {a.label}
+                </button>
+              ))
+            : (
+                <button type="button" className="notif__action notif__action--main" onClick={() => onLink(n.link)}>
+                  مشاهده
+                </button>
+              )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** یک اعلان در فهرست شخصی: با کشیدن به چپ یا راست (یا دکمهٔ حذف) پاک می‌شود */
 function SwipeNotification({ n, seen, onLink, onDismiss, busy }) {
   const gesture = useRef(null)
   const moved = useRef(false)
   const [offset, setOffset] = useState(0)
+  const [leaving, setLeaving] = useState(0) // جهت خروج: -1 | 1
   const t = NOTIF_TYPES[n.type] || NOTIF_TYPES.info
+
+  const fling = (dir) => {
+    setLeaving(dir || 1)
+    // بعد از انیمیشن خروج، حذف واقعی
+    setTimeout(() => onDismiss(n), 220)
+  }
+
   return (
-    <div className="notif-swipe">
-      <div className="notif-swipe__hint" aria-hidden="true"><Icon name="trash" size={20} /><span>حذف از اعلان‌های من</span><Icon name="trash" size={20} /></div>
-      <article className={`notif notif--${n.type} ${n.createdAt > seen ? 'notif--new' : ''}`}
-        style={{ transform: `translateX(${offset}px)` }}
+    <div className={`notif-swipe ${leaving ? 'notif-swipe--out' : ''}`}>
+      <div className={`notif-swipe__hint ${offset > 0 ? 'is-start' : offset < 0 ? 'is-end' : ''}`} aria-hidden="true">
+        <Icon name="trash" size={20} />
+        <span>رها کنید تا حذف شود</span>
+        <Icon name="trash" size={20} />
+      </div>
+      <article
+        className={`notif notif--${n.type} ${n.createdAt > seen ? 'notif--new' : ''}`}
+        style={{
+          transform: leaving ? `translateX(${leaving * 110}%)` : `translateX(${offset}px)`,
+          opacity: leaving ? 0 : 1 - Math.min(Math.abs(offset) / 320, 0.4),
+          transition: gesture.current ? 'none' : undefined,
+        }}
         onPointerDown={(e) => {
-          if (!onDismiss || busy || e.button !== 0 || e.target.closest('button, a')) return
+          if (!onDismiss || busy || e.button !== 0 || e.target.closest('button, a, video, audio, iframe')) return
           moved.current = false
           gesture.current = { x: e.clientX, y: e.clientY, horizontal: false }
         }}
         onPointerMove={(e) => {
           const g = gesture.current
           if (!g) return
-          const dx = e.clientX - g.x, dy = e.clientY - g.y
-          if (!g.horizontal && Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { gesture.current = null; return }
-          if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
+          const dx = e.clientX - g.x
+          const dy = e.clientY - g.y
+          if (!g.horizontal && Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+            gesture.current = null
+            return
+          }
+          if (!g.horizontal && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
             g.horizontal = true
             moved.current = true
             e.currentTarget.setPointerCapture(e.pointerId)
           }
-          if (g.horizontal) setOffset(Math.max(-160, Math.min(160, dx)))
+          if (g.horizontal) setOffset(dx)
         }}
         onPointerUp={(e) => {
           const g = gesture.current
           gesture.current = null
-          setOffset(0)
-          if (g?.horizontal && Math.abs(e.clientX - g.x) >= 85) onDismiss(n)
+          const dx = g?.horizontal ? e.clientX - g.x : 0
+          if (Math.abs(dx) >= 90) fling(Math.sign(dx))
+          else setOffset(0)
         }}
-        onPointerCancel={() => { gesture.current = null; setOffset(0) }}
-        onClickCapture={(e) => { if (moved.current) { e.preventDefault(); e.stopPropagation(); moved.current = false } }}>
-        <span className="notif__ic"><Icon name={t.icon} size={17} /></span>
-        <div className="notif__body">
-          <div className="notif__top"><b>{n.title}</b><span>{fmtWhen(n.createdAt)}</span></div>
-          {n.body && <p>{n.body}</p>}
-          {n.updatedAt && <small className="muted">ویرایش‌شده · {fmtWhen(n.updatedAt)}</small>}
-          {n.image && <Img src={n.image} className="notif__img" />}
-          {n.link && onLink && <button className="link-btn" onClick={() => onLink(n.link)}>مشاهده</button>}
-        </div>
-        {onDismiss && <button className="iconbtn iconbtn--sm" disabled={busy} aria-label={`حذف اعلان ${n.title}`} onClick={() => onDismiss(n)}><Icon name="trash" size={15} /></button>}
+        onPointerCancel={() => {
+          gesture.current = null
+          setOffset(0)
+        }}
+        onClickCapture={(e) => {
+          if (moved.current) {
+            e.preventDefault()
+            e.stopPropagation()
+            moved.current = false
+          }
+        }}
+      >
+        <span className="notif__ic">
+          <Icon name={t.icon} size={17} />
+        </span>
+        <NotifContent n={n} onLink={onLink} />
+        {onDismiss && (
+          <button className="iconbtn iconbtn--sm notif__del" disabled={busy} aria-label={`حذف اعلان ${n.title}`} onClick={() => fling(1)}>
+            <Icon name="x" size={15} />
+          </button>
+        )}
       </article>
     </div>
   )
@@ -239,6 +350,11 @@ export function PushToggle({ onInstall }) {
 export function NotifSheet({ state, onLink, onInstall }) {
   const { items, seen, markSeen } = state
   const [shownSeen] = useState(seen) // تا «تازه»ها در همین بازدید هایلایت بمانند
+  // با هر بار باز شدن، فهرست همان لحظه از سرور خوانده می‌شود
+  useEffect(() => {
+    state.reload?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   useEffect(() => {
     const t = setTimeout(markSeen, 800)
     return () => clearTimeout(t)
@@ -255,15 +371,7 @@ export function NotifSheet({ state, onLink, onInstall }) {
           seen={shownSeen}
           onDismiss={state.dismiss}
           onRestore={state.restore}
-          onLink={(l) =>
-            /^https?:\/\//.test(l)
-              ? window.open(l, '_blank', 'noopener')
-              : l.startsWith('order:')
-                ? go(`/account?order=${encodeURIComponent(l.slice(6))}`)
-                : l.startsWith('/')
-                  ? go(l)
-                  : onLink?.(l)
-          }
+          onLink={(l) => (onLink && /^(cat|product):/.test(l) ? onLink(l) : openNotifLink(l))}
         />
       </div>
     </div>

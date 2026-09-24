@@ -8,7 +8,7 @@ import { ANIMS, BANNER_SIZES, BannerView, bannerOf, GRID_MODES, PLACEMENTS, SCOP
 /* ================================================================ ابزار مشترک */
 
 /** لینک مقصد: دسته، محصول، صفحهٔ داخلی یا آدرس بیرونی */
-function LinkField({ value = '', onChange, catalog }) {
+export function LinkField({ value = '', onChange, catalog }) {
   const kind = value.startsWith('cat:') ? 'cat' : value.startsWith('product:') ? 'product' : value.startsWith('/') ? 'page' : value ? 'url' : 'none'
   const setKind = (k) =>
     onChange(

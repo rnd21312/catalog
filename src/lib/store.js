@@ -155,8 +155,8 @@ async function flush() {
         accept(await api('catalog', { method: 'PUT', body: state, as: 'admin' }))
         setSync({ state: 'saved', message: '' })
       } catch (e2) {
-        setSync({ state: 'error', message: e2.message })
-        onSyncError(e2.message)
+        setSync({ state: 'error', message: e2.message || 'خطای ناشناخته' })
+        onSyncError(e2.message || 'خطای ناشناخته')
       }
     } else if (e.status === 0 || e.status >= 500) {
       // شبکه یا سرور موقتاً در دسترس نیست — دوباره تلاش
@@ -166,8 +166,8 @@ async function flush() {
       timer = setTimeout(flush, retryIn)
       retryIn = Math.min(retryIn * 2, 60000)
     } else {
-      setSync({ state: 'error', message: e.message })
-      onSyncError(e.message)
+      setSync({ state: 'error', message: e.message || 'خطای ناشناخته' })
+      onSyncError(e.message || 'خطای ناشناخته')
     }
   } finally {
     inflight = false

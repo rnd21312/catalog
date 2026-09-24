@@ -114,8 +114,29 @@ const logoutHooks = new Set()
 /** push.js اینجا ثبت می‌کند تا با خروج، اشتراک اعلان این دستگاه از حساب جدا شود */
 export const onLogout = (fn) => logoutHooks.add(fn)
 
+/* خروج صریح ثبت می‌شود تا اگر پاک‌کردن کوکی سرور شکست خورد (آفلاین)، restore
+   در شروع بعدی کاربر را بی‌اجازه دوباره وارد نکند. ورود دوباره این علامت را برمی‌دارد. */
+const OUT = (kind) => `petnode.signedOut.${kind}`
+const markOut = (kind, on) => {
+  try {
+    on ? localStorage.setItem(OUT(kind), '1') : localStorage.removeItem(OUT(kind))
+  } catch {}
+}
+const isOut = (kind) => {
+  try {
+    return localStorage.getItem(OUT(kind)) === '1'
+  } catch {
+    return false
+  }
+}
+const signIn = (kind, value) => {
+  markOut(kind, false)
+  setSession(kind, value)
+}
+
 async function signOut(kind) {
   logoutHooks.forEach((fn) => fn(kind))
+  markOut(kind, true)
   setSession(kind, null)
   try {
     await api('auth/logout', { method: 'POST', body: { kind } })
@@ -125,10 +146,10 @@ async function signOut(kind) {
 export const auth = {
   /** ورود پنل مدیریت با نام کاربری یا شمارهٔ موبایل */
   async adminLogin(username, password) {
-    setSession('admin', await api('auth/admin/login', { method: 'POST', body: { username, password } }))
+    signIn('admin', await api('auth/admin/login', { method: 'POST', body: { username, password } }))
   },
   async adminSetup(body) {
-    setSession('admin', await api('auth/admin/setup', { method: 'POST', body }))
+    signIn('admin', await api('auth/admin/setup', { method: 'POST', body }))
   },
   async adminPassword(current, next) {
     setSession('admin', await api('auth/admin/password', { method: 'POST', body: { current, next }, as: 'admin' }))
@@ -146,12 +167,12 @@ export const auth = {
    */
   async login(id, password) {
     const r = await api('auth/login', { method: 'POST', body: { phone: id, password } })
-    if (r.adminSession) setSession('admin', r.adminSession)
-    if (r.token) setSession('user', { token: r.token, user: r.user })
+    if (r.adminSession) signIn('admin', r.adminSession)
+    if (r.token) signIn('user', { token: r.token, user: r.user })
     return { user: Boolean(r.token), admin: Boolean(r.adminSession) }
   },
   async register(body) {
-    setSession('user', await api('auth/register', { method: 'POST', body }))
+    signIn('user', await api('auth/register', { method: 'POST', body }))
   },
   async refreshUser() {
     if (!sessions.user) return
@@ -176,8 +197,10 @@ export const auth = {
     try {
       if (!sessions.user || !sessions.admin) {
         const r = await api('auth/restore', { method: 'POST', body: {} })
-        if (r.user && !sessions.user) setSession('user', r.user)
-        if (r.admin && !sessions.admin) setSession('admin', r.admin)
+        if (r.user && !sessions.user && !isOut('user')) setSession('user', r.user)
+        if (r.admin && !sessions.admin && !isOut('admin')) setSession('admin', r.admin)
+        // خروج صریح قبلی: کوکی باقی‌مانده را دوباره پاک می‌کنیم
+        for (const kind of ['user', 'admin']) if (r[kind] && isOut(kind)) api('auth/logout', { method: 'POST', body: { kind } }).catch(() => {})
       }
       await Promise.allSettled([auth.refreshUser(), auth.refreshAdmin()])
     } catch {
