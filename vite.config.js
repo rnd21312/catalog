@@ -2,8 +2,26 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 
+/* در npm run dev همان API ورسل روی سرور Vite اجرا می‌شود (ذخیره در .data/db.json)
+   تا ورود، سفارش و پنل‌ها بدون vercel dev و بدون Redis قابل تست باشند. */
+const devApi = {
+  name: 'petnode-dev-api',
+  configureServer(server) {
+    server.middlewares.use(async (req, res, next) => {
+      if (!req.url.startsWith('/api/')) return next()
+      try {
+        const { handle } = await server.ssrLoadModule('/api/_lib/routes.js')
+        await handle(req, res)
+      } catch (e) {
+        next(e)
+      }
+    })
+  },
+}
+
 export default defineConfig({
   plugins: [
+    devApi,
     react(),
     VitePWA({
       registerType: 'autoUpdate',
@@ -43,6 +61,12 @@ export default defineConfig({
         // /api از سرویس‌ورکر رد می‌شود تا کاتالوگ همیشه تازه خوانده شود
         navigateFallbackDenylist: [/^\/api\//, /^\/qr\./],
         runtimeCaching: [
+          {
+            // تصویرهای آپلودی آدرس یکتا دارند و هرگز عوض نمی‌شوند
+            urlPattern: /\/api\/img\//,
+            handler: 'CacheFirst',
+            options: { cacheName: 'uploads', expiration: { maxEntries: 300, maxAgeSeconds: 60 * 60 * 24 * 365 } },
+          },
           {
             urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\//,
             handler: 'CacheFirst',

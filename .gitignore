@@ -6,3 +6,5 @@ dev-dist
 .env.*.local
 *.local
 .DS_Store
+.data
+graphify-out/cache

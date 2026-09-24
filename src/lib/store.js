@@ -1,48 +1,52 @@
-// فروشگاه داده — منبع حقیقت کاتالوگ.
-// لوکال-فرست: localStorage + پخش لحظه‌ای بین تب‌ها/پنجره‌ها با BroadcastChannel.
-// اگر VITE_CATALOG_ENDPOINT ست شده باشد، همان JSON روی سرور هم PUT/GET می‌شود
-// و هر ۵ ثانیه pull می‌شود تا کاتالوگ روی همه دستگاه‌ها «لحظه‌ای» به‌روز بماند.
+// فروشگاه دادهٔ کاتالوگ عمومی — محصول، دسته، بنر، پاپ‌آپ، صفحه‌ها، تنظیمات.
+// لوکال-فرست: localStorage + پخش لحظه‌ای بین تب‌ها با BroadcastChannel،
+// و هم‌گام با /api/catalog (pull هر ۵ ثانیه، فقط اگر نسخه عوض شده باشد).
+// سفارش‌ها، کاربران و مدیران دیگر اینجا نیستند؛ فقط از API با توکن خوانده می‌شوند.
 
 import { useSyncExternalStore } from 'react'
-import { SEED_PRODUCTS, DEFAULT_SETTINGS } from '../data/seed.js'
+import { DEFAULT_CATEGORIES, DEFAULT_PAGES, DEFAULT_SETTINGS, SEED_PRODUCTS } from '../data/seed.js'
+import { api, getSession } from './api.js'
+
+export { ORDER_STATUS } from './shared.js'
 
 const KEY = 'petnode.catalog.v1'
-/* روی ورسل، /api/catalog خودبه‌خود فعال است. در dev خاموش می‌ماند مگر
-   VITE_CATALOG_ENDPOINT را ست کنید. برای خاموش‌کردن کامل: VITE_CATALOG_ENDPOINT="" */
-const ENDPOINT = import.meta.env.VITE_CATALOG_ENDPOINT ?? (import.meta.env.PROD ? '/api/catalog' : '')
-/* کلید نوشتن روی سرور = همان رمز ادمین؛ بعد از ورود در این نشست می‌ماند. */
-const WRITE_KEY = 'petnode.adminKey'
+/* برای خاموش‌کردن کامل همگام‌سازی سرور: VITE_CATALOG_ENDPOINT="" */
+const ENDPOINT = import.meta.env.VITE_CATALOG_ENDPOINT ?? '/api/catalog'
 const channel = 'BroadcastChannel' in window ? new BroadcastChannel('petnode-catalog') : null
 
 const blank = () => ({
   products: SEED_PRODUCTS,
-  orders: [],
+  categories: DEFAULT_CATEGORIES,
   settings: DEFAULT_SETTINGS,
+  banners: [],
+  popups: [],
+  pages: DEFAULT_PAGES,
   rev: 0,
   updatedAt: Date.now(),
 })
 
-export const ORDER_STATUS = [
-  { id: 'new', label: 'جدید', tone: 'new' },
-  { id: 'confirmed', label: 'تأیید شده', tone: 'ok' },
-  { id: 'sent', label: 'ارسال شده', tone: 'ok' },
-  { id: 'done', label: 'تحویل شده', tone: 'done' },
-  { id: 'canceled', label: 'لغو شده', tone: 'bad' },
-]
+/** سند ورودی (محلی/سرور/فایل بکاپ) را کامل و بی‌خطر می‌کند */
+function normalize(doc) {
+  const b = blank()
+  // نسخه‌های قبلی سفارش‌ها و رمز ادمین را داخل همین سند داشتند
+  const { orders, ...rest } = doc || {}
+  const { adminPassword, ...settings } = rest.settings || {}
+  return {
+    ...b,
+    ...rest,
+    products: Array.isArray(rest.products) ? rest.products : b.products,
+    categories: Array.isArray(rest.categories) && rest.categories.length ? rest.categories : b.categories,
+    banners: Array.isArray(rest.banners) ? rest.banners : [],
+    popups: Array.isArray(rest.popups) ? rest.popups : [],
+    pages: { ...b.pages, ...rest.pages },
+    settings: { ...DEFAULT_SETTINGS, ...settings },
+  }
+}
 
 function read() {
   try {
     const raw = localStorage.getItem(KEY)
-    if (!raw) return blank()
-    const parsed = JSON.parse(raw)
-    if (!parsed || !Array.isArray(parsed.products)) return blank()
-    return {
-      ...blank(),
-      ...parsed,
-      // نسخه‌های قبلی orders نداشتند
-      orders: Array.isArray(parsed.orders) ? parsed.orders : [],
-      settings: { ...DEFAULT_SETTINGS, ...parsed.settings },
-    }
+    return raw ? normalize(JSON.parse(raw)) : blank()
   } catch {
     return blank()
   }
@@ -50,33 +54,79 @@ function read() {
 
 let state = read()
 const listeners = new Set()
+const emit = () => listeners.forEach((l) => l())
 
-function emit() {
-  listeners.forEach((l) => l())
-}
-
-/** جایگزینی کامل state بدون انتشار دوباره (برای رویدادهای ورودی) */
-function adopt(next) {
-  state = next
-  emit()
-}
-
-function commit(mutator) {
-  const next = {
-    ...state,
-    ...mutator(state),
-    rev: state.rev + 1,
-    updatedAt: Date.now(),
-  }
-  state = next
+function persist(next) {
   try {
     localStorage.setItem(KEY, JSON.stringify(next))
   } catch (e) {
     console.warn('ذخیره‌سازی محلی ناموفق بود', e)
   }
-  channel?.postMessage(next)
-  push(next)
+}
+
+/** جایگزینی کامل state بدون انتشار دوباره (برای رویدادهای ورودی) */
+function adopt(next) {
+  state = normalize(next)
+  persist(state)
   emit()
+}
+
+let onSyncError = () => {}
+export const setSyncErrorHandler = (fn) => (onSyncError = fn)
+
+function commit(mutator) {
+  const next = { ...state, ...mutator(state), rev: state.rev + 1, updatedAt: Date.now() }
+  state = next
+  persist(next)
+  channel?.postMessage(next)
+  emit()
+  queue.push(mutator)
+  clearTimeout(timer)
+  timer = setTimeout(flush, 450)
+}
+
+/* ارسال به سرور با تأخیر کوتاه: تایپ در جدول به‌جای یک PUT در هر حرف،
+   یک PUT بعد از مکث می‌فرستد، و هم‌زمان فقط یک درخواست در راه است. */
+let queue = []
+let timer = null
+let inflight = false
+
+async function flush() {
+  if (!ENDPOINT || !getSession('admin')) {
+    queue = []
+    return
+  }
+  if (inflight) {
+    timer = setTimeout(flush, 250)
+    return
+  }
+  const batch = queue
+  queue = []
+  inflight = true
+  try {
+    await api('catalog', { method: 'PUT', body: state, as: 'admin' })
+  } catch (e) {
+    if (e.status !== 409) {
+      onSyncError(e.message)
+    } else {
+      // کس دیگری (ادمین دیگر یا سفارشی که موجودی را کم کرد) زودتر نوشته:
+      // نسخهٔ سرور را می‌گیریم و تغییرهای خودمان را به ترتیب رویش دوباره اعمال می‌کنیم.
+      try {
+        const remote = normalize(await api('catalog'))
+        let s = remote
+        for (const m of [...batch, ...queue]) s = { ...s, ...m(s) }
+        state = { ...s, rev: remote.rev + 1, updatedAt: Date.now() }
+        persist(state)
+        channel?.postMessage(state)
+        emit()
+        await api('catalog', { method: 'PUT', body: state, as: 'admin' })
+      } catch (e2) {
+        onSyncError(e2.message)
+      }
+    }
+  } finally {
+    inflight = false
+  }
 }
 
 // ---- همگام‌سازی لحظه‌ای ----
@@ -84,7 +134,6 @@ channel?.addEventListener('message', (e) => {
   if (e.data?.rev > state.rev) adopt(e.data)
 })
 
-// تب‌های دیگر در مرورگرهای بدون BroadcastChannel
 window.addEventListener('storage', (e) => {
   if (e.key !== KEY || !e.newValue) return
   try {
@@ -93,33 +142,14 @@ window.addEventListener('storage', (e) => {
   } catch {}
 })
 
-async function push(next) {
-  if (!ENDPOINT) return
-  const key = sessionStorage.getItem(WRITE_KEY)
-  // بازدیدکنندهٔ عادی کلید ندارد و چیزی برای نوشتن هم ندارد
-  if (!key) return
-  try {
-    const res = await fetch(ENDPOINT, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify(next),
-    })
-    if (!res.ok) console.warn('سرور ذخیره نکرد:', res.status)
-  } catch (e) {
-    console.warn('ارسال به سرور ناموفق بود — نسخه محلی حفظ شد', e)
-  }
-}
-
 async function pull() {
   if (!ENDPOINT || document.hidden) return
   try {
-    const res = await fetch(ENDPOINT, { cache: 'no-store' })
-    if (!res.ok) return
-    const remote = await res.json()
-    if (remote?.rev > state.rev) {
-      localStorage.setItem(KEY, JSON.stringify(remote))
-      adopt(remote)
-    }
+    const remote = await api(`catalog?rev=${state.rev}`)
+    if (!remote || remote.same) return
+    // مشتری همیشه نسخهٔ سرور را می‌بیند (حتی اگر کش محلی‌اش جلوتر باشد)؛
+    // مدیر فقط نسخهٔ جدیدتر را، و نه وقتی تغییری در راه دارد.
+    if (getSession('admin') ? remote.rev > state.rev && !queue.length && !inflight : true) adopt(remote)
   } catch {}
 }
 
@@ -128,6 +158,8 @@ if (ENDPOINT) {
   setInterval(pull, 5000)
   document.addEventListener('visibilitychange', () => !document.hidden && pull())
 }
+
+export const refreshCatalog = pull
 
 // ---- React binding ----
 const subscribe = (l) => {
@@ -139,21 +171,37 @@ export const useCatalog = () => useSyncExternalStore(subscribe, () => state, () 
 export const isRemote = () => Boolean(ENDPOINT)
 
 // ---- اکشن‌های CMS ----
-const uid = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+const uid = (p = 'p') => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+export { uid }
+
+const mapProducts = (fn) => commit((s) => ({ products: s.products.map(fn) }))
+
+/** آپلود تصویر روی سرور؛ اگر سرور نبود همان data-URL در سند می‌ماند */
+export async function uploadImage(dataUrl) {
+  if (!ENDPOINT || !getSession('admin')) return dataUrl
+  try {
+    return (await api('images', { method: 'POST', body: { data: dataUrl }, as: 'admin' })).url
+  } catch (e) {
+    if (e.status === 0 || e.status === 404 || e.status === 501) return dataUrl
+    throw e
+  }
+}
 
 export const actions = {
   addProduct(draft) {
     const product = {
       id: uid(),
       name: 'محصول جدید',
-      category: 'grooming',
+      category: state.categories[0]?.id || 'misc',
       price: 0,
       pack: 'تکی',
       priceUnit: 'هر عدد',
       image: '',
       description: '',
       inStock: true,
+      stock: null,
       featured: false,
+      discount: null,
       ...draft,
     }
     commit((s) => ({ products: [product, ...s.products] }))
@@ -161,19 +209,30 @@ export const actions = {
   },
 
   updateProduct(id, patch) {
-    commit((s) => ({ products: s.products.map((p) => (p.id === id ? { ...p, ...patch } : p)) }))
+    mapProducts((p) => (p.id === id ? { ...p, ...patch } : p))
+  },
+
+  /** تغییر گروهی: ids → patch یا تابع p → patch */
+  updateMany(ids, patch) {
+    const set = new Set(ids)
+    mapProducts((p) => (set.has(p.id) ? { ...p, ...(typeof patch === 'function' ? patch(p) : patch) } : p))
   },
 
   removeProduct(id) {
     commit((s) => ({ products: s.products.filter((p) => p.id !== id) }))
   },
 
+  removeMany(ids) {
+    const set = new Set(ids)
+    commit((s) => ({ products: s.products.filter((p) => !set.has(p.id)) }))
+  },
+
   toggleStock(id) {
-    commit((s) => ({ products: s.products.map((p) => (p.id === id ? { ...p, inStock: !p.inStock } : p)) }))
+    mapProducts((p) => (p.id === id ? { ...p, inStock: !p.inStock } : p))
   },
 
   toggleFeatured(id) {
-    commit((s) => ({ products: s.products.map((p) => (p.id === id ? { ...p, featured: !p.featured } : p)) }))
+    mapProducts((p) => (p.id === id ? { ...p, featured: !p.featured } : p))
   },
 
   /** جابه‌جایی محصول در ترتیب نمایش (dir = -1 بالا، +1 پایین) */
@@ -205,7 +264,7 @@ export const actions = {
           list[i] = { ...list[i], ...patch }
           updated++
         } else {
-          const product = { id: id || uid(), inStock: true, featured: false, image: '', description: '', priceUnit: '', ...patch }
+          const product = { id: id || uid(), inStock: true, stock: null, featured: false, image: '', description: '', priceUnit: '', ...patch }
           at.set(product.id, list.length)
           list.push(product)
           added++
@@ -216,32 +275,22 @@ export const actions = {
     return { added, updated }
   },
 
-  /* ---------------- سفارش‌ها ---------------- */
-
-  /** سفارش تازه را ثبت و کد پیگیری برمی‌گرداند */
-  placeOrder({ customer, address, items }) {
-    const total = items.reduce((s, l) => s + l.price * l.qty, 0)
-    const code = String(Date.now()).slice(-6)
-    const order = {
-      id: uid(),
-      code,
-      createdAt: Date.now(),
-      status: 'new',
-      customer,
-      address,
-      items,
-      total,
-    }
-    commit((s) => ({ orders: [order, ...(s.orders || [])] }))
-    return order
+  /* ---------------- دسته‌ها / بنر / پاپ‌آپ ---------------- */
+  /** key: 'categories' | 'banners' | 'popups' — کل لیست جایگزین می‌شود */
+  setList(key, list) {
+    commit(() => ({ [key]: list }))
   },
 
-  setOrderStatus(id, status) {
-    commit((s) => ({ orders: s.orders.map((o) => (o.id === id ? { ...o, status } : o)) }))
+  /** حذف دسته؛ محصولاتش به دستهٔ جایگزین منتقل می‌شوند */
+  removeCategory(id, moveTo) {
+    commit((s) => ({
+      categories: s.categories.filter((c) => c.id !== id),
+      products: s.products.map((p) => (p.category === id ? { ...p, category: moveTo } : p)),
+    }))
   },
 
-  removeOrder(id) {
-    commit((s) => ({ orders: s.orders.filter((o) => o.id !== id) }))
+  setPage(key, page) {
+    commit((s) => ({ pages: { ...s.pages, [key]: { ...page, updatedAt: Date.now() } } }))
   },
 
   updateSettings(patch) {
@@ -250,43 +299,24 @@ export const actions = {
 
   replaceAll(payload) {
     if (!payload || !Array.isArray(payload.products)) throw new Error('فایل معتبر نیست')
-    commit((s) => ({
-      products: payload.products,
-      // سفارش‌های ثبت‌شده با بازیابی بکاپِ محصولات پاک نمی‌شوند
-      orders: Array.isArray(payload.orders) ? payload.orders : s.orders,
-      settings: { ...DEFAULT_SETTINGS, ...(payload.settings || {}) },
+    const doc = normalize(payload)
+    commit(() => ({
+      products: doc.products,
+      categories: doc.categories,
+      settings: doc.settings,
+      banners: doc.banners,
+      popups: doc.popups,
+      pages: doc.pages,
     }))
   },
 
-  /** فقط کاتالوگ به حالت اولیه برمی‌گردد؛ سفارش‌ها دست نمی‌خورند */
+  /** فقط کاتالوگ به حالت اولیه برمی‌گردد؛ سفارش‌ها و حساب‌ها دست نمی‌خورند */
   resetToSeed() {
-    commit(() => ({ products: SEED_PRODUCTS, settings: DEFAULT_SETTINGS }))
+    commit(() => ({ products: SEED_PRODUCTS, categories: DEFAULT_CATEGORIES, settings: DEFAULT_SETTINGS }))
   },
 
   exportJSON() {
-    return JSON.stringify(
-      { products: state.products, orders: state.orders, settings: state.settings },
-      null,
-      2,
-    )
-  },
-}
-
-// ---- نشست ادمین ----
-const SESSION = 'petnode.admin'
-export const auth = {
-  isAdmin: () => sessionStorage.getItem(SESSION) === '1',
-  login(password) {
-    const ok = password === state.settings.adminPassword
-    if (ok) {
-      sessionStorage.setItem(SESSION, '1')
-      // همین رمز، کلید نوشتن روی /api/catalog هم هست (env: ADMIN_KEY)
-      sessionStorage.setItem(WRITE_KEY, password)
-    }
-    return ok
-  },
-  logout() {
-    sessionStorage.removeItem(SESSION)
-    sessionStorage.removeItem(WRITE_KEY)
+    const { rev, updatedAt, ...doc } = state
+    return JSON.stringify(doc, null, 2)
   },
 }

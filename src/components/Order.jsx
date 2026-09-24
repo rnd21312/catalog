@@ -1,10 +1,12 @@
 import { price, toFa } from '../lib/format.js'
+import { finalPrice, stockOf } from '../lib/shared.js'
 import { Empty, Icon, Img } from './ui.jsx'
 
 /* سبد سفارش — حالا محتوای یک شیت است، نه یک تب.
    دکمهٔ اصلی به فرم تسویه می‌رود. */
 export default function Order({ lines, settings, onQty, onClear, onCheckout }) {
-  const total = lines.reduce((s, l) => s + l.q * l.p.price, 0)
+  const total = lines.reduce((s, l) => s + l.q * finalPrice(l.p), 0)
+  const list = lines.reduce((s, l) => s + l.q * l.p.price, 0)
   const packs = lines.reduce((s, l) => s + l.q, 0)
 
   if (!lines.length) {
@@ -43,12 +45,13 @@ export default function Order({ lines, settings, onQty, onClear, onCheckout }) {
               <div className="line__main">
                 <div className="line__top">
                   <h3 className="line__name display">{p.name}</h3>
-                  <span className="line__price num">{price(q * p.price)}</span>
+                  <span className="line__price num">{price(q * finalPrice(p))}</span>
                 </div>
                 <div className="line__sub">
                   {p.priceUnit || p.pack}
                   <span className="sep">·</span>
-                  <span className="num">{price(p.price)}</span> {settings.currency}
+                  {finalPrice(p) < p.price && <s className="num" style={{ opacity: 0.6 }}>{price(p.price)}</s>}{' '}
+                  <span className="num">{price(finalPrice(p))}</span> {settings.currency}
                 </div>
                 <div className="line__bot">
                   <div className="stepper stepper--sm">
@@ -56,7 +59,11 @@ export default function Order({ lines, settings, onQty, onClear, onCheckout }) {
                       <Icon name={q === 1 ? 'trash' : 'minus'} size={14} />
                     </button>
                     <span className="num">{toFa(q)}</span>
-                    <button onClick={() => onQty(p.id, q + 1)} aria-label={`افزودن ${p.name}`}>
+                    <button
+                      onClick={() => onQty(p.id, q + 1)}
+                      disabled={stockOf(p) !== null && q >= stockOf(p)}
+                      aria-label={`افزودن ${p.name}`}
+                    >
                       <Icon name="plus" size={14} />
                     </button>
                   </div>
@@ -74,6 +81,12 @@ export default function Order({ lines, settings, onQty, onClear, onCheckout }) {
             <span>مجموع بسته‌ها</span>
             <span className="num">{toFa(packs)}</span>
           </div>
+          {list > total && (
+            <div className="totals__row totals__row--save">
+              <span>سود شما از تخفیف</span>
+              <span className="num">{price(list - total)}</span>
+            </div>
+          )}
           <div className="totals__row">
             <span>هزینه ارسال</span>
             <span>در مقصد محاسبه می‌شود</span>

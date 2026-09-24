@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import gsap from 'gsap'
-import { CATEGORIES } from '../data/seed.js'
 import { toFa } from '../lib/format.js'
 import { Icon } from './ui.jsx'
 
@@ -15,6 +14,7 @@ export default function Dock({
   onQ,
   cat,
   onCat,
+  categories,
   counts,
   onPrint,
   printDisabled,
@@ -46,13 +46,13 @@ export default function Dock({
     if (searchOpen) setCatsOpen(false)
   }, [searchOpen])
 
-  const active = CATEGORIES.find((c) => c.id === cat)
+  const active = categories.find((c) => c.id === cat)
 
   return (
     <div className="dock-wrap">
       {catsOpen && !searchOpen && (
         <div className="dock-cats" ref={cats} role="group" aria-label="دسته‌بندی‌ها">
-          {CATEGORIES.map((c) => (
+          {categories.map((c) => (
             <button
               key={c.id}
               className={`chip ${cat === c.id ? 'chip--on' : ''}`}

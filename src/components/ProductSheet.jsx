@@ -1,20 +1,27 @@
-import { CATEGORIES } from '../data/seed.js'
 import { price, toFa } from '../lib/format.js'
-import { Accordion, Icon, Img } from './ui.jsx'
+import { go } from '../lib/nav.js'
+import { activeDiscount, finalPrice, isAvailable, stockOf } from '../lib/shared.js'
+import { Icon, Img, PriceTag } from './ui.jsx'
 
 /* چیدمان «Blush product detail»:
    تصویر بزرگ → eyebrow صورتی → تیتر سریف + قیمت → توضیح →
    مشخصات → آکاردئون‌ها → نوار پایین: استپر + CTA تیره */
-export default function ProductSheet({ product, settings, qty, onQty, onOpenCart, toast }) {
+export default function ProductSheet({ product, catalog, qty, onQty, onOpenCart, toast }) {
   if (!product) return null
-  const cat = CATEGORIES.find((c) => c.id === product.category)
+  const { settings } = catalog
+  const cat = catalog.categories.find((c) => c.id === product.category)
+  const unit = finalPrice(product)
+  const available = isAvailable(product)
+  const stock = stockOf(product)
+  const disc = activeDiscount(product)
 
   const share = async () => {
-    const text = `${product.name} — ${price(product.price)} ${settings.currency}`
+    const url = `${location.origin}/?p=${encodeURIComponent(product.id)}`
+    const text = `${product.name} — ${price(unit)} ${settings.currency}`
     try {
-      if (navigator.share) await navigator.share({ title: product.name, text, url: location.href })
+      if (navigator.share) await navigator.share({ title: product.name, text, url })
       else {
-        await navigator.clipboard.writeText(`${text}\n${location.href}`)
+        await navigator.clipboard.writeText(`${text}\n${url}`)
         toast?.('لینک کپی شد')
       }
     } catch {
@@ -28,7 +35,7 @@ export default function ProductSheet({ product, settings, qty, onQty, onOpenCart
         <div className="hero" data-stagger>
           <Img src={product.image} alt={product.name} />
           <div className="tile-top">
-            {!product.inStock ? <span className="badge badge--out">ناموجود</span> : <span />}
+            {!available ? <span className="badge badge--out">ناموجود</span> : <span />}
             <button className="tile-btn" onClick={share} aria-label="اشتراک‌گذاری">
               <Icon name="share" size={17} />
             </button>
@@ -40,8 +47,7 @@ export default function ProductSheet({ product, settings, qty, onQty, onOpenCart
           <div className="title-row">
             <h1 className="display">{product.name}</h1>
             <span className="price">
-              {price(product.price)}{' '}
-              <span style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 400 }}>{settings.currency}</span>
+              <PriceTag product={product} currency={settings.currency} big />
             </span>
           </div>
           {product.priceUnit && (
@@ -50,6 +56,14 @@ export default function ProductSheet({ product, settings, qty, onQty, onOpenCart
             </div>
           )}
         </div>
+
+        {disc && (
+          <div className="saleline" data-stagger>
+            <Icon name="percent" size={14} />
+            {disc.type === 'percent' ? <>٪{toFa(disc.value)} تخفیف</> : <>{price(disc.value)} {settings.currency} تخفیف</>}
+            {disc.until ? <> — تا {new Intl.DateTimeFormat('fa-IR', { dateStyle: 'medium' }).format(new Date(disc.until))}</> : null}
+          </div>
+        )}
 
         <p className="lede" data-stagger>
           {product.description || 'توضیحی برای این محصول ثبت نشده است.'}
@@ -65,7 +79,7 @@ export default function ProductSheet({ product, settings, qty, onQty, onOpenCart
             </span>
           )}
           <span className="spec">
-            <b>وضعیت:</b> {product.inStock ? 'موجود' : 'ناموجود'}
+            <b>وضعیت:</b> {!available ? 'ناموجود' : stock !== null ? <>موجود — <span className="num">{toFa(stock)}</span> بسته</> : 'موجود'}
           </span>
           <span className="spec" style={{ direction: 'ltr' }}>
             {product.id.toUpperCase()}
@@ -78,25 +92,19 @@ export default function ProductSheet({ product, settings, qty, onQty, onOpenCart
               <span className="num">{toFa(qty)}</span> بسته
             </h3>
             <b className="num">
-              {price(qty * product.price)} {settings.currency}
+              {price(qty * unit)} {settings.currency}
             </b>
           </div>
         )}
 
-        <div className="acc" data-stagger style={{ marginTop: 22 }}>
-          <Accordion title="شرایط سفارش عمده">
-            قیمت درج‌شده برای کل بسته است. حداقل سفارش یک بسته کامل از هر کد کالا. برای تیراژ بالاتر قیمت
-            توافقی است — با شمارهٔ فروشگاه تماس بگیرید.
-          </Accordion>
-          <Accordion title="ارسال و تحویل">
-            ارسال با باربری یا پست پیشتاز به سراسر کشور. هزینه ارسال در مقصد و بر عهده خریدار است. سفارش‌های
-            ثبت‌شده تا ساعت ۱۴ همان روز پردازش می‌شود.
-          </Accordion>
-          <Accordion title="تعویض و مرجوعی">
-            کالای معیوب یا مغایر با سفارش تا ۷ روز پس از تحویل تعویض می‌شود. بسته‌بندی باید سالم و باز نشده
-            باشد.
-          </Accordion>
-        </div>
+        <button className="termslink" data-stagger onClick={() => go('/terms')}>
+          <Icon name="file" size={17} />
+          <span>
+            <b>شرایط سفارش، ارسال و مرجوعی</b>
+            <small>پیش از ثبت سفارش بخوانید</small>
+          </span>
+          <Icon name="chevron" size={14} style={{ transform: 'scaleX(-1)', opacity: 0.4 }} />
+        </button>
       </div>
 
       <div className="sheet__foot">
@@ -107,7 +115,7 @@ export default function ProductSheet({ product, settings, qty, onQty, onOpenCart
                 <Icon name={qty === 1 ? 'trash' : 'minus'} size={15} />
               </button>
               <span className="num">{toFa(qty)}</span>
-              <button onClick={() => onQty(product.id, qty + 1)} aria-label="افزودن">
+              <button onClick={() => onQty(product.id, qty + 1)} disabled={stock !== null && qty >= stock} aria-label="افزودن">
                 <Icon name="plus" size={15} />
               </button>
             </div>
@@ -117,10 +125,10 @@ export default function ProductSheet({ product, settings, qty, onQty, onOpenCart
             </button>
           </div>
         ) : (
-          <button className="btn btn--dark" disabled={!product.inStock} onClick={() => onQty(product.id, 1)}>
+          <button className="btn btn--dark" disabled={!available} onClick={() => onQty(product.id, 1)}>
             <Icon name="bag" size={17} />
-            {product.inStock
-              ? `افزودن به سفارش · ${price(product.price)} ${settings.currency}`
+            {available
+              ? `افزودن به سفارش · ${price(unit)} ${settings.currency}`
               : 'فعلاً ناموجود'}
           </button>
         )}

@@ -1,19 +1,28 @@
 import { useLayoutEffect, useRef } from 'react'
 import gsap from 'gsap'
-import { CATEGORIES } from '../data/seed.js'
-import { price, toFa } from '../lib/format.js'
-import { Empty, Icon, Img, SkeletonGrid, useReveal } from './ui.jsx'
+import { toFa } from '../lib/format.js'
+import { discountPercent, isAvailable, stockOf } from '../lib/shared.js'
+import { Empty, Icon, Img, PriceTag, SkeletonGrid, useReveal } from './ui.jsx'
+import Showcase from './Showcase.jsx'
+import { go } from '../lib/nav.js'
 
-function Card({ product, currency, inCart, onOpen, onAdd }) {
+function Card({ product, settings, inCart, onOpen, onAdd }) {
+  const available = isAvailable(product)
+  const pct = discountPercent(product)
+  const stock = stockOf(product)
+  const low = available && stock !== null && stock <= (Number(settings.lowStock) || 0)
+
   return (
-    <div className={`card ${product.inStock ? '' : 'card--out'}`} data-card>
+    <div className={`card ${available ? '' : 'card--out'}`} data-card>
       <div className="card__tile">
         <Img src={product.image} alt="" />
         {/* لایه کلیک روی کاشی — دکمه‌ها تو در تو نمی‌شوند */}
         <button className="card__hit" onClick={() => onOpen(product)} aria-label={product.name} />
         <div className="tile-top">
-          {!product.inStock ? (
+          {!available ? (
             <span className="badge badge--out">ناموجود</span>
+          ) : pct ? (
+            <span className="badge badge--sale num">٪{toFa(pct)}</span>
           ) : product.featured ? (
             <span className="badge">ویژه</span>
           ) : (
@@ -21,7 +30,7 @@ function Card({ product, currency, inCart, onOpen, onAdd }) {
           )}
           <button
             className={`tile-btn ${inCart ? 'tile-btn--on' : ''}`}
-            disabled={!product.inStock}
+            disabled={!available}
             onClick={() => onAdd(product)}
             aria-label={inCart ? `${product.name} در سبد سفارش است` : `افزودن ${product.name} به سفارش`}
           >
@@ -31,11 +40,14 @@ function Card({ product, currency, inCart, onOpen, onAdd }) {
       </div>
 
       <button className="card__info" onClick={() => onOpen(product)}>
-        <span className="card__meta">{product.pack}</span>
+        <span className="card__meta">
+          {product.pack}
+          {low && <span className="card__low"> · فقط {toFa(stock)} بسته</span>}
+        </span>
         <span className="card__row">
           <span className="card__name display">{product.name}</span>
           <span className="card__price">
-            {price(product.price)} <span style={{ fontSize: 10, color: 'var(--muted)' }}>{currency}</span>
+            <PriceTag product={product} currency={settings.currency} />
           </span>
           {/* قیمت برای چیست — تا مشتری اشتباه نکند */}
           {product.priceUnit && <span className="card__unit">قیمت {product.priceUnit}</span>}
@@ -45,7 +57,8 @@ function Card({ product, currency, inCart, onOpen, onAdd }) {
   )
 }
 
-export default function Catalog({ list, cat, q, settings, loading, cart, onOpen, onAdd }) {
+export default function Catalog({ list, all, catalog, cat, categories, q, loading, cart, onOpen, onAdd, onCat }) {
+  const { settings } = catalog
   const gridRef = useRef(null)
 
   // انیمیشن فقط روی تغییر دسته، نه روی هر حرف جست‌وجو
@@ -69,17 +82,20 @@ export default function Catalog({ list, cat, q, settings, loading, cart, onOpen,
   // سکشن‌ها هنگام اسکرول بالا می‌آیند
   useReveal([cat, loading, list.length])
 
-  const catLabel = CATEGORIES.find((c) => c.id === cat)?.label
+  const catLabel = categories.find((c) => c.id === cat)?.label
+  const home = cat === 'all' && !q
 
   return (
     <>
+      {home && !loading && (
+        <Showcase catalog={catalog} products={all} cart={cart} onOpen={onOpen} onCat={onCat} />
+      )}
+
       <div className="pagehead" data-reveal>
         <div>
-          <h1 className="display">{q ? 'نتیجه جست‌وجو' : catLabel}</h1>
+          <h1 className="display">{q ? 'نتیجه جست‌وجو' : home ? 'همهٔ محصولات' : catLabel}</h1>
           <p>
-            {q ? (
-              <>«{q}» — </>
-            ) : null}
+            {q ? <>«{q}» — </> : null}
             <span className="num">{toFa(list.length)}</span> محصول
             {!q && settings.tagline ? <span className="sep">·</span> : null}
             {!q ? settings.tagline : null}
@@ -97,7 +113,7 @@ export default function Catalog({ list, cat, q, settings, loading, cart, onOpen,
             <Card
               key={p.id}
               product={p}
-              currency={settings.currency}
+              settings={settings}
               inCart={Boolean(cart[p.id])}
               onOpen={onOpen}
               onAdd={onAdd}
@@ -108,6 +124,10 @@ export default function Catalog({ list, cat, q, settings, loading, cart, onOpen,
 
       <p className="note" data-reveal>
         {settings.note}
+        <br />
+        <a href="/terms" className="link-btn" onClick={(e) => (e.preventDefault(), go('/terms'))}>
+          شرایط و قوانین خرید
+        </a>
       </p>
     </>
   )

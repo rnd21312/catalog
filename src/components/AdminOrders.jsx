@@ -1,30 +1,56 @@
-import { useMemo, useState } from 'react'
-import { actions, ORDER_STATUS } from '../lib/store.js'
+import { useEffect, useMemo, useState } from 'react'
+import { api, useApi } from '../lib/api.js'
+import { ORDER_STATUS } from '../lib/shared.js'
 import { download, price, toFa } from '../lib/format.js'
-import { Empty, Icon, Sheet } from './ui.jsx'
+import { ordersCsv, ordersXlsx } from '../lib/exports.js'
+import { downloadBlob } from '../lib/xlsx.js'
+import { addressLine } from './AddressForm.jsx'
+import { ConfirmButton, Empty, Icon, Sheet, SkeletonRows } from './ui.jsx'
 
-const fmtDate = (ts) =>
-  new Intl.DateTimeFormat('fa-IR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(ts))
-
-/* در ردیف لیست جا تنگ است؛ فقط تاریخ نشان داده می‌شود و
-   ساعت کامل در صفحه جزئیات می‌آید. */
+const fmtDate = (ts) => new Intl.DateTimeFormat('fa-IR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(ts))
 const fmtDay = (ts) => new Intl.DateTimeFormat('fa-IR', { dateStyle: 'short' }).format(new Date(ts))
-
 const statusOf = (id) => ORDER_STATUS.find((s) => s.id === id) || ORDER_STATUS[0]
+const stamp = () => new Date().toISOString().slice(0, 10)
 
-function OrderDetail({ order, settings, onClose, toast }) {
-  const [confirmDel, setConfirmDel] = useState(false)
+function OrderDetail({ order, settings, onClose, onChanged, toast }) {
+  const [note, setNote] = useState(order.adminNote || '')
+  const [busy, setBusy] = useState(false)
   const a = order.address
   const mapsUrl = `https://www.google.com/maps?q=${a.lat},${a.lng}`
+
+  const patch = async (body, msg) => {
+    setBusy(true)
+    try {
+      await api(`orders/${order.id}`, { method: 'PATCH', body, as: 'admin' })
+      toast(msg)
+      onChanged()
+    } catch (e) {
+      toast(e.message)
+    }
+    setBusy(false)
+  }
+
+  const remove = async () => {
+    try {
+      await api(`orders/${order.id}`, { method: 'DELETE', as: 'admin' })
+      toast('سفارش حذف شد')
+      onClose()
+      onChanged()
+    } catch (e) {
+      toast(e.message)
+    }
+  }
 
   const copySummary = async () => {
     const text =
       `سفارش ${toFa(order.code)} — ${settings.storeName}\n` +
       `${order.customer.firstName} ${order.customer.lastName} — ${toFa(order.customer.phone)}\n` +
-      `${a.text}${a.plate ? ` — پلاک ${a.plate}` : ''}${a.floor ? `، طبقه ${a.floor}` : ''}${a.unit ? `، واحد ${a.unit}` : ''}\n` +
-      (a.note ? `توضیح: ${a.note}\n` : '') +
+      `${addressLine(a)}\n` +
+      (a.note ? `توضیح پیک: ${a.note}\n` : '') +
+      (order.note ? `توضیح مشتری: ${order.note}\n` : '') +
       `${mapsUrl}\n\n` +
       order.items.map((i) => `• ${i.name} — ${i.priceUnit || i.pack} × ${toFa(i.qty)} = ${price(i.price * i.qty)}`).join('\n') +
+      (order.discount ? `\nتخفیف: ${price(order.discount)}` : '') +
       `\n\nمجموع: ${price(order.total)} ${settings.currency}`
     try {
       await navigator.clipboard.writeText(text)
@@ -47,51 +73,27 @@ function OrderDetail({ order, settings, onClose, toast }) {
         </div>
 
         <div className="steplabel" data-stagger>
-          <span>۱</span> مشتری
+          <span>۱</span> مشتری {order.userId ? <span className="chip__n">عضو</span> : <span className="chip__n">مهمان</span>}
         </div>
         <div className="infocard" data-stagger>
           <b>
             {order.customer.firstName} {order.customer.lastName}
           </b>
-          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-            <a className="btn btn--light btn--sm" style={{ flex: 1 }} href={`tel:${order.customer.phone}`}>
-              <Icon name="phone" size={15} />
-              <span className="num">{toFa(order.customer.phone)}</span>
-            </a>
-          </div>
+          <a className="btn btn--light btn--sm btn--block" style={{ marginTop: 10 }} href={`tel:${order.customer.phone}`}>
+            <Icon name="phone" size={15} />
+            <span className="num">{toFa(order.customer.phone)}</span>
+          </a>
+          {order.note && <p style={{ margin: '10px 0 0', fontSize: 12 }}>توضیح مشتری: {order.note}</p>}
         </div>
 
         <div className="steplabel" data-stagger>
           <span>۲</span> نشانی
         </div>
         <div className="infocard" data-stagger>
-          <p style={{ margin: 0, lineHeight: 2 }}>{a.text}</p>
-          <div className="specs" style={{ marginTop: 10 }}>
-            {a.plate && (
-              <span className="spec">
-                <b>پلاک:</b> <span className="num">{toFa(a.plate)}</span>
-              </span>
-            )}
-            {a.floor && (
-              <span className="spec">
-                <b>طبقه:</b> <span className="num">{toFa(a.floor)}</span>
-              </span>
-            )}
-            {a.unit && (
-              <span className="spec">
-                <b>واحد:</b> <span className="num">{toFa(a.unit)}</span>
-              </span>
-            )}
-          </div>
-          {a.note && <p style={{ margin: '10px 0 0', fontSize: 12, color: 'var(--muted)' }}>{a.note}</p>}
-          <a
-            className="btn btn--light btn--sm btn--block"
-            style={{ marginTop: 12 }}
-            href={mapsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Icon name="live" size={15} />
+          <p style={{ margin: 0, lineHeight: 2 }}>{addressLine(a)}</p>
+          {a.note && <p style={{ margin: '8px 0 0', fontSize: 12, color: 'var(--muted)' }}>{a.note}</p>}
+          <a className="btn btn--light btn--sm btn--block" style={{ marginTop: 12 }} href={mapsUrl} target="_blank" rel="noopener noreferrer">
+            <Icon name="pin" size={15} />
             باز کردن موقعیت روی نقشه
           </a>
         </div>
@@ -107,12 +109,19 @@ function OrderDetail({ order, settings, onClose, toast }) {
                 <span>
                   {i.priceUnit || i.pack}
                   <span className="sep">·</span>
-                  <span className="num">{toFa(i.qty)}</span> بسته
+                  <span className="num">{toFa(i.qty)}</span> × <span className="num">{price(i.price)}</span>
+                  {i.listPrice > i.price && <s className="num" style={{ marginInlineStart: 6, opacity: 0.6 }}>{price(i.listPrice)}</s>}
                 </span>
               </div>
               <span className="line__price num">{price(i.price * i.qty)}</span>
             </div>
           ))}
+          {order.discount > 0 && (
+            <div className="totals__row totals__row--save" style={{ padding: '8px 4px' }}>
+              <span>کد تخفیف {order.coupon}</span>
+              <span className="num">− {price(order.discount)}</span>
+            </div>
+          )}
           <div className="totals__grand">
             <h3 className="display">مجموع</h3>
             <b className="num">
@@ -128,44 +137,39 @@ function OrderDetail({ order, settings, onClose, toast }) {
           {ORDER_STATUS.map((s) => (
             <button
               key={s.id}
+              disabled={busy}
               className={`chip ${order.status === s.id ? 'chip--on' : ''}`}
-              onClick={() => {
-                actions.setOrderStatus(order.id, s.id)
-                toast(`وضعیت: ${s.label}`)
-              }}
+              onClick={() => s.id !== order.status && patch({ status: s.id }, `وضعیت: ${s.label} — به مشتری اطلاع داده شد`)}
             >
               {s.label}
             </button>
           ))}
         </div>
+        {order.history?.length > 0 && (
+          <ol className="history" data-stagger>
+            {order.history.map((h, i) => (
+              <li key={i}>
+                <b>{statusOf(h.status).label}</b>
+                <span>
+                  {fmtDate(h.at)} · {h.by === 'customer' ? 'مشتری' : h.by}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+
+        <label className="field" data-stagger style={{ marginTop: 14 }}>
+          <span>یادداشت داخلی (مشتری نمی‌بیند)</span>
+          <textarea value={note} onChange={(e) => setNote(e.target.value)} style={{ minHeight: 70 }} />
+        </label>
+        {note !== (order.adminNote || '') && (
+          <button className="btn btn--light btn--sm" onClick={() => patch({ adminNote: note }, 'یادداشت ذخیره شد')} disabled={busy}>
+            ذخیره یادداشت
+          </button>
+        )}
 
         <div data-stagger style={{ marginTop: 18 }}>
-          {confirmDel ? (
-            <div style={{ padding: 14, borderRadius: 'var(--r-md)', background: '#fdeaf0' }}>
-              <p style={{ margin: '0 0 12px', fontSize: 12.5, fontWeight: 600 }}>این سفارش برای همیشه حذف شود؟</p>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  className="btn btn--danger btn--sm"
-                  style={{ flex: 1 }}
-                  onClick={() => {
-                    actions.removeOrder(order.id)
-                    toast('سفارش حذف شد')
-                    onClose()
-                  }}
-                >
-                  بله، حذف کن
-                </button>
-                <button className="btn btn--light btn--sm" style={{ flex: 1 }} onClick={() => setConfirmDel(false)}>
-                  انصراف
-                </button>
-              </div>
-            </div>
-          ) : (
-            <button className="btn btn--danger btn--block btn--sm" onClick={() => setConfirmDel(true)}>
-              <Icon name="trash" size={15} />
-              حذف سفارش
-            </button>
-          )}
+          <ConfirmButton label="حذف سفارش" question="این سفارش برای همیشه حذف شود؟" onConfirm={remove} />
         </div>
       </div>
 
@@ -174,7 +178,7 @@ function OrderDetail({ order, settings, onClose, toast }) {
           بستن
         </button>
         <button className="btn btn--dark" onClick={copySummary}>
-          <Icon name="save" size={17} />
+          <Icon name="copy" size={17} />
           کپی خلاصه سفارش
         </button>
       </div>
@@ -182,9 +186,27 @@ function OrderDetail({ order, settings, onClose, toast }) {
   )
 }
 
-export default function AdminOrders({ orders, settings, toast }) {
+export default function AdminOrders({ catalog, toast, focus, onFocused }) {
+  const { settings } = catalog
+  const { data, loading, error, reload } = useApi('orders', 'admin')
   const [filter, setFilter] = useState('all')
+  const [q, setQ] = useState('')
   const [openId, setOpenId] = useState(null)
+  const orders = data?.items || []
+
+  // سفارش‌های تازه بدون رفرش دستی
+  useEffect(() => {
+    const t = setInterval(() => !document.hidden && reload(), 30000)
+    return () => clearInterval(t)
+  }, [reload])
+
+  // از اعلان «سفارش تازه» مستقیم باز شود
+  useEffect(() => {
+    if (focus && orders.some((o) => o.id === focus)) {
+      setOpenId(focus)
+      onFocused()
+    }
+  }, [focus, orders, onFocused])
 
   const counts = useMemo(() => {
     const m = { all: orders.length }
@@ -192,52 +214,24 @@ export default function AdminOrders({ orders, settings, toast }) {
     return m
   }, [orders])
 
-  const list = useMemo(
-    () => (filter === 'all' ? orders : orders.filter((o) => o.status === filter)),
-    [orders, filter],
+  const term = q.trim().toLowerCase()
+  const list = orders.filter(
+    (o) =>
+      (filter === 'all' || o.status === filter) &&
+      (!term || `${o.code} ${o.customer.firstName} ${o.customer.lastName} ${o.customer.phone}`.toLowerCase().includes(term)),
   )
 
   const revenue = orders.filter((o) => o.status !== 'canceled').reduce((s, o) => s + o.total, 0)
   const current = orders.find((o) => o.id === openId) || null
 
-  const exportOrders = () => {
-    const head = ['کد', 'تاریخ', 'وضعیت', 'نام', 'شماره', 'نشانی', 'پلاک', 'طبقه', 'واحد', 'lat', 'lng', 'اقلام', 'مجموع']
-    const esc = (v) => {
-      const s = v == null ? '' : String(v)
-      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-    }
-    const rows = orders.map((o) =>
-      [
-        o.code,
-        fmtDate(o.createdAt),
-        statusOf(o.status).label,
-        `${o.customer.firstName} ${o.customer.lastName}`,
-        o.customer.phone,
-        o.address.text,
-        o.address.plate,
-        o.address.floor,
-        o.address.unit,
-        o.address.lat,
-        o.address.lng,
-        o.items.map((i) => `${i.name} × ${i.qty}`).join(' | '),
-        o.total,
-      ]
-        .map(esc)
-        .join(','),
-    )
-    download(
-      `petnode-orders-${new Date().toISOString().slice(0, 10)}.csv`,
-      '﻿' + [head.map(esc).join(','), ...rows].join('\r\n'),
-      'text/csv;charset=utf-8',
-    )
-    toast('خروجی سفارش‌ها ساخته شد')
-  }
+  if (loading && !data) return <SkeletonRows count={5} />
+  if (error && !data) return <Empty icon="bag" title="سفارش‌ها خوانده نشد" text={error.message} />
 
   return (
     <>
       <div className="dark-card">
         <div>
-          <small>مجموع سفارش‌ها</small>
+          <small>مجموع فروش (بدون لغوشده‌ها)</small>
           <strong className="num">{price(revenue)}</strong>
           <em>
             <span className="num">{toFa(orders.length)}</span> سفارش ثبت‌شده
@@ -246,14 +240,39 @@ export default function AdminOrders({ orders, settings, toast }) {
         <Icon name="bag" size={20} style={{ opacity: 0.6, flex: 'none' }} />
       </div>
 
-      <div style={{ display: 'flex', gap: 8, marginTop: 14, alignItems: 'center', flexWrap: 'wrap' }}>
-        <button className="ghost-pill" onClick={exportOrders} disabled={!orders.length}>
+      <div className="toolbar">
+        <div className="search">
+          <Icon name="search" size={16} style={{ flex: 'none' }} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="کد، نام یا شماره…" aria-label="جست‌وجوی سفارش" />
+        </div>
+        <button
+          className="ghost-pill"
+          disabled={!orders.length}
+          onClick={() => {
+            downloadBlob(`orders-${stamp()}.xlsx`, ordersXlsx(list, { settings }))
+            toast('فایل اکسل ساخته شد')
+          }}
+        >
+          <Icon name="table" size={14} />
+          اکسل
+        </button>
+        <button
+          className="ghost-pill"
+          disabled={!orders.length}
+          onClick={() => {
+            download(`orders-${stamp()}.csv`, ordersCsv(list), 'text/csv;charset=utf-8')
+            toast('فایل CSV ساخته شد')
+          }}
+        >
           <Icon name="save" size={14} />
-          خروجی CSV سفارش‌ها
+          CSV
+        </button>
+        <button className="iconbtn iconbtn--tint" onClick={reload} aria-label="به‌روزرسانی">
+          <Icon name="refresh" size={17} />
         </button>
       </div>
 
-      <div className="chips" style={{ marginTop: 14 }}>
+      <div className="chips" style={{ marginTop: 12 }}>
         <button className={`chip ${filter === 'all' ? 'chip--on' : ''}`} onClick={() => setFilter('all')}>
           همه
           {counts.all ? <span className="chip__n num">{toFa(counts.all)}</span> : null}
@@ -269,8 +288,8 @@ export default function AdminOrders({ orders, settings, toast }) {
       {list.length === 0 ? (
         <Empty
           icon="bag"
-          title={orders.length ? 'سفارشی با این وضعیت نیست' : 'هنوز سفارشی ثبت نشده'}
-          text={orders.length ? 'فیلتر را عوض کنید.' : 'سفارش‌های مشتریان اینجا نمایش داده می‌شوند.'}
+          title={orders.length ? 'سفارشی با این فیلتر نیست' : 'هنوز سفارشی ثبت نشده'}
+          text={orders.length ? 'فیلتر یا جست‌وجو را عوض کنید.' : 'سفارش‌های مشتریان اینجا نمایش داده می‌شوند.'}
         />
       ) : (
         <div className="rows">
@@ -287,6 +306,11 @@ export default function AdminOrders({ orders, settings, toast }) {
                   {fmtDay(o.createdAt)}
                   <span className="sep">·</span>
                   <span className="num">{toFa(o.items.length)}</span> قلم
+                  {o.userId ? null : (
+                    <>
+                      <span className="sep">·</span>مهمان
+                    </>
+                  )}
                 </span>
               </div>
               <div style={{ textAlign: 'end', flex: 'none', minWidth: 0 }}>
@@ -300,7 +324,14 @@ export default function AdminOrders({ orders, settings, toast }) {
 
       <Sheet open={Boolean(current)} onClose={() => setOpenId(null)} title="جزئیات سفارش">
         {current && (
-          <OrderDetail key={current.id} order={current} settings={settings} onClose={() => setOpenId(null)} toast={toast} />
+          <OrderDetail
+            key={current.id + current.status}
+            order={current}
+            settings={settings}
+            onClose={() => setOpenId(null)}
+            onChanged={reload}
+            toast={toast}
+          />
         )}
       </Sheet>
     </>

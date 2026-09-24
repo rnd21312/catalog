@@ -1,16 +1,24 @@
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import gsap from 'gsap'
-import { useCatalog } from './lib/store.js'
+import { setSyncErrorHandler, useCatalog } from './lib/store.js'
+import { useSession } from './lib/api.js'
+import { go } from './lib/nav.js'
 import { useTheme } from './lib/theme.js'
-import { CATEGORIES } from './data/seed.js'
+import { ALL_CATEGORY } from './data/seed.js'
 import { toFa } from './lib/format.js'
+import { isAvailable, stockOf } from './lib/shared.js'
 import Catalog from './components/Catalog.jsx'
 import ProductSheet from './components/ProductSheet.jsx'
 import Order from './components/Order.jsx'
 import Checkout from './components/Checkout.jsx'
-import Admin from './components/Admin.jsx'
+// پنل مدیریت جدا بارگذاری می‌شود تا باندل فروشگاه سبک بماند
+const Admin = lazy(() => import('./components/Admin.jsx'))
+import Account from './components/Account.jsx'
+import Terms from './components/Terms.jsx'
 import Dock from './components/Dock.jsx'
 import Stickers from './components/Stickers.jsx'
+import Popup from './components/Popup.jsx'
+import { NotifSheet, useNotifications } from './components/Notifications.jsx'
 import { InstallGuide, useInstall } from './components/Install.jsx'
 import Contact from './components/Contact.jsx'
 import PrintSheet from './components/PrintSheet.jsx'
@@ -27,9 +35,14 @@ const loadCart = () => {
   }
 }
 
-/* پنل مدیریت فقط روی /admin است و هیچ لینکی در UI مشتری ندارد.
-   #admin هم پذیرفته می‌شود تا روی هاست استاتیکِ بدون rewrite هم کار کند. */
-const isAdminPath = () => /^\/admin\/?$/.test(location.pathname) || location.hash === '#admin'
+/* مسیرها: / فروشگاه، /account پنل مشتری، /terms شرایط، /admin پنل مدیریت
+   (پنل مدیریت هیچ لینکی در UI مشتری ندارد). #admin هم پذیرفته می‌شود
+   تا روی هاست استاتیکِ بدون rewrite هم کار کند. */
+const routeOf = () => {
+  if (location.hash === '#admin') return 'admin'
+  const p = location.pathname.replace(/\/+$/, '')
+  return { '/admin': 'admin', '/account': 'account', '/terms': 'terms' }[p] || 'shop'
+}
 
 function Splash({ onDone, settings }) {
   const root = useRef(null)
@@ -60,28 +73,45 @@ function Splash({ onDone, settings }) {
   )
 }
 
+/** نوار بالای صفحه‌های فرعی (حساب کاربری، شرایط) */
+function SubBar({ title }) {
+  return (
+    <header className="topbar">
+      <div className="topbar__inner">
+        <button className="iconbtn" onClick={() => go('/')} aria-label="بازگشت به فروشگاه">
+          <Icon name="back" size={20} style={{ transform: 'scaleX(-1)' }} />
+        </button>
+        <div className="topbar__title display">{title}</div>
+        <span style={{ width: 40 }} />
+      </div>
+    </header>
+  )
+}
+
 export default function App() {
-  const { products, orders, settings } = useCatalog()
+  const catalog = useCatalog()
+  const { products, settings, categories } = catalog
   useTheme(settings)
+  const userSession = useSession('user')
   const { canInstall, needsManual, install } = useInstall()
-  const [route, setRoute] = useState(isAdminPath() ? 'admin' : 'shop')
+  const [route, setRoute] = useState(routeOf)
   const [loading, setLoading] = useState(true)
-  const [splash, setSplash] = useState(() => !sessionStorage.getItem(SPLASH_KEY))
+  const [splash, setSplash] = useState(() => routeOf() === 'shop' && !sessionStorage.getItem(SPLASH_KEY))
   const [cart, setCart] = useState(loadCart)
   const [toastMsg, setToastMsg] = useState('')
   const toastTimer = useRef(null)
   const main = useRef(null)
 
-  // کنترل‌های کاتالوگ که حالا در داک پایین هستند
   const [q, setQ] = useState('')
   const [cat, setCat] = useState('all')
   const [searchOpen, setSearchOpen] = useState(false)
   const [printing, setPrinting] = useState(false)
   const deferredQ = useDeferredValue(q)
 
-  // شیت‌ها
   const [openId, setOpenId] = useState(null)
-  const [sheet, setSheet] = useState(null) // 'cart' | 'checkout'
+  const [sheet, setSheet] = useState(null) // 'cart' | 'checkout' | 'contact' | 'install' | 'notifs'
+
+  const notifs = useNotifications(route === 'admin' ? null : userSession ? 'user' : 'guest')
 
   useEffect(() => {
     const t = setTimeout(() => setLoading(false), 380)
@@ -99,15 +129,16 @@ export default function App() {
   const toast = useCallback((msg) => {
     setToastMsg(msg)
     clearTimeout(toastTimer.current)
-    toastTimer.current = setTimeout(() => setToastMsg(''), 2200)
+    toastTimer.current = setTimeout(() => setToastMsg(''), 2600)
   }, [])
 
   useEffect(() => () => clearTimeout(toastTimer.current), [])
+  useEffect(() => setSyncErrorHandler((m) => toast(`ذخیره روی سرور ناموفق بود: ${m}`)), [toast])
 
   /* ---- مسیر و دکمه بازگشت ---- */
   useEffect(() => {
     const onPop = () => {
-      setRoute(isAdminPath() ? 'admin' : 'shop')
+      setRoute(routeOf())
       // بازگشت، هر شیت بازی را می‌بندد
       setOpenId(null)
       setSheet(null)
@@ -120,6 +151,17 @@ export default function App() {
     }
   }, [])
 
+  /* لینک مستقیم محصول (?p=id) — از PDF و اشتراک‌گذاری می‌آید */
+  useEffect(() => {
+    const id = new URLSearchParams(location.search).get('p')
+    if (id && products.some((p) => p.id === id)) {
+      history.replaceState({}, '', location.pathname)
+      setOpenId(id)
+      history.pushState({ sheet: true }, '')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const pushSheet = useCallback(() => history.pushState({ sheet: true }, ''), [])
   const closeSheet = useCallback(() => {
     if (history.state?.sheet) history.back()
@@ -129,6 +171,14 @@ export default function App() {
     }
   }, [])
 
+  const openSheet = useCallback(
+    (name) => {
+      setSheet(name)
+      pushSheet()
+    },
+    [pushSheet],
+  )
+
   const openProduct = useCallback(
     (p) => {
       setOpenId(p.id)
@@ -137,13 +187,14 @@ export default function App() {
     [pushSheet],
   )
 
-  const openCart = useCallback(() => {
-    setSheet('cart')
-    pushSheet()
-  }, [pushSheet])
-
   const setQty = useCallback(
     (id, q2) => {
+      const p = products.find((x) => x.id === id)
+      const max = stockOf(p)
+      if (max !== null && q2 > max) {
+        toast(`از این کالا فقط ${toFa(max)} بسته موجود است`)
+        return
+      }
       setCart((c) => {
         const next = { ...c }
         if (q2 <= 0) delete next[id]
@@ -152,7 +203,7 @@ export default function App() {
       })
       if (q2 === 1) toast('به سبد سفارش اضافه شد')
     },
-    [toast],
+    [products, toast],
   )
 
   const quickAdd = useCallback(
@@ -164,6 +215,30 @@ export default function App() {
     [cart, setQty, toast],
   )
 
+  /** سفارش مجدد از پنل مشتری — اقلام موجود به سبد اضافه می‌شوند */
+  const reorder = useCallback(
+    (items) => {
+      const ok = items.filter((i) => {
+        const p = products.find((x) => x.id === i.id)
+        return p && isAvailable(p)
+      })
+      setCart((c) => {
+        const next = { ...c }
+        ok.forEach((i) => {
+          const max = stockOf(products.find((x) => x.id === i.id))
+          next[i.id] = Math.min((next[i.id] || 0) + i.qty, max ?? Infinity)
+        })
+        return next
+      })
+      go('/')
+      setTimeout(() => {
+        toast(ok.length ? 'اقلام به سبد اضافه شدند' : 'هیچ‌کدام از اقلام فعلاً موجود نیست')
+        if (ok.length) openSheet('cart')
+      }, 60)
+    },
+    [products, toast, openSheet],
+  )
+
   /* ---- فهرست فیلترشده ---- */
   const list = useMemo(() => {
     const term = deferredQ.trim().toLowerCase()
@@ -173,6 +248,8 @@ export default function App() {
       return `${p.name} ${p.description} ${p.pack}`.toLowerCase().includes(term)
     })
   }, [products, deferredQ, cat])
+
+  const allCats = useMemo(() => [ALL_CATEGORY, ...categories.filter((c) => !c.hidden)], [categories])
 
   const counts = useMemo(() => {
     const m = { all: products.length }
@@ -186,7 +263,7 @@ export default function App() {
   )
 
   useLayoutEffect(() => {
-    if (splash) return
+    if (splash || !main.current) return
     const ctx = gsap.context(() => {
       // clearProps لازم است: transform باقی‌مانده روی <main> آن را به
       // containing block برای فرزندان position:fixed تبدیل می‌کند.
@@ -206,19 +283,31 @@ export default function App() {
   if (route === 'admin') {
     return (
       <>
-        <header className="topbar">
-          <div className="topbar__inner">
-            <a className="iconbtn" href="/" aria-label="بازگشت به فروشگاه">
-              <Icon name="back" size={20} style={{ transform: 'scaleX(-1)' }} />
-            </a>
-            <div className="topbar__title display">مدیریت</div>
-            <span style={{ width: 40 }} />
-          </div>
-        </header>
         <div className="app app--admin">
+          <main ref={main}>
+            <Suspense fallback={<div className="gate"><div className="sk" style={{ width: 200, height: 20 }} /></div>}>
+              <Admin catalog={catalog} toast={toast} />
+            </Suspense>
+          </main>
+        </div>
+        <Toast message={toastMsg} />
+      </>
+    )
+  }
+
+  /* ================= صفحه‌های فرعی ================= */
+  if (route === 'account' || route === 'terms') {
+    return (
+      <>
+        <SubBar title={route === 'account' ? 'حساب من' : catalog.pages.terms?.title || 'شرایط'} />
+        <div className="app">
           <div className="screen">
             <main ref={main}>
-              <Admin products={products} orders={orders} settings={settings} toast={toast} />
+              {route === 'account' ? (
+                <Account catalog={catalog} toast={toast} onReorder={reorder} notifs={notifs} />
+              ) : (
+                <Terms page={catalog.pages.terms} />
+              )}
             </main>
           </div>
         </div>
@@ -242,16 +331,15 @@ export default function App() {
 
       <header className="topbar">
         <div className="topbar__inner">
-          <button
-            className="iconbtn"
-            onClick={() => {
-              setSheet('contact')
-              pushSheet()
-            }}
-            aria-label="راه‌های تماس"
-          >
-            <Icon name="phone" size={19} />
-          </button>
+          <div className="topbar__side">
+            <button className="iconbtn" onClick={() => openSheet('contact')} aria-label="راه‌های تماس">
+              <Icon name="phone" size={19} />
+            </button>
+            <button className="iconbtn" onClick={() => openSheet('notifs')} aria-label="اعلان‌ها">
+              <Icon name="bell" size={19} />
+              {notifs.unread > 0 && <span className="dot-badge num">{toFa(notifs.unread)}</span>}
+            </button>
+          </div>
           {settings.logo ? (
             <img className="topbar__logo" src={settings.logo} alt={settings.storeName} />
           ) : (
@@ -261,20 +349,20 @@ export default function App() {
             {canInstall && (
               <button
                 className="iconbtn iconbtn--tint"
-                onClick={() => {
-                  if (needsManual) {
-                    setSheet('install')
-                    pushSheet()
-                  } else {
-                    install()
-                  }
-                }}
+                onClick={() => (needsManual ? openSheet('install') : install())}
                 aria-label="نصب اپ روی گوشی"
               >
                 <Icon name="save" size={19} />
               </button>
             )}
-            <button className="iconbtn" onClick={openCart} aria-label="سبد سفارش">
+            <button
+              className={`iconbtn ${userSession ? 'iconbtn--tint' : ''}`}
+              onClick={() => go('/account')}
+              aria-label={userSession ? 'حساب من' : 'ورود / ثبت‌نام'}
+            >
+              <Icon name="user" size={19} />
+            </button>
+            <button className="iconbtn" onClick={() => openSheet('cart')} aria-label="سبد سفارش">
               <Icon name="bag" size={20} />
               {badge > 0 && <span className="dot-badge num">{toFa(badge)}</span>}
             </button>
@@ -289,13 +377,16 @@ export default function App() {
           <main ref={main}>
             <Catalog
               list={list}
+              all={products}
+              catalog={catalog}
               cat={cat}
+              categories={allCats}
               q={deferredQ.trim()}
-              settings={settings}
               loading={loading}
               cart={cart}
               onOpen={openProduct}
               onAdd={quickAdd}
+              onCat={setCat}
             />
           </main>
         </div>
@@ -312,6 +403,7 @@ export default function App() {
         onQ={setQ}
         cat={cat}
         onCat={setCat}
+        categories={allCats}
         counts={counts}
         onPrint={() => setPrinting(true)}
         printDisabled={list.length === 0}
@@ -321,7 +413,7 @@ export default function App() {
         {current && (
           <ProductSheet
             product={current}
-            settings={settings}
+            catalog={catalog}
             qty={cart[current.id] || 0}
             onQty={setQty}
             onOpenCart={() => {
@@ -351,6 +443,10 @@ export default function App() {
         <Contact settings={settings} />
       </Sheet>
 
+      <Sheet open={sheet === 'notifs'} onClose={closeSheet} title="اعلان‌ها">
+        <NotifSheet state={notifs} />
+      </Sheet>
+
       <Sheet open={sheet === 'install'} onClose={closeSheet} title="نصب اپ">
         <InstallGuide storeName={settings.storeName} />
       </Sheet>
@@ -358,7 +454,7 @@ export default function App() {
       <Sheet open={sheet === 'checkout'} onClose={closeSheet} title="ثبت سفارش">
         <Checkout
           lines={lines}
-          settings={settings}
+          catalog={catalog}
           toast={toast}
           onDone={() => {
             setCart({})
@@ -367,15 +463,13 @@ export default function App() {
         />
       </Sheet>
 
+      {!splash && !sheet && !current && <Popup popups={catalog.popups} loggedIn={Boolean(userSession)} onOpen={openProduct} onCat={setCat} />}
+
       {printing && (
         <PrintSheet
           products={list}
-          settings={settings}
-          title={
-            deferredQ.trim()
-              ? `جست‌وجو: ${deferredQ.trim()}`
-              : CATEGORIES.find((c) => c.id === cat)?.label
-          }
+          catalog={catalog}
+          title={deferredQ.trim() ? `جست‌وجو: ${deferredQ.trim()}` : allCats.find((c) => c.id === cat)?.label}
           toast={toast}
           onDone={() => setPrinting(false)}
         />

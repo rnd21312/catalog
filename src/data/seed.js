@@ -1,13 +1,15 @@
 // Seed catalog — استخراج‌شده از کاتالوگ PDF «اکسسوری پت‌نُد»
 // قیمت‌ها به تومان و برای کل بسته است.
 
-export const CATEGORIES = [
-  { id: 'all', label: 'همه', icon: 'grid' },
-  { id: 'grooming', label: 'نظافت و گرومینگ', icon: 'brush' },
-  { id: 'collar', label: 'قلاده و بند', icon: 'collar' },
-  { id: 'bowl', label: 'ظرف و تغذیه', icon: 'bowl' },
-  { id: 'toy', label: 'اسباب‌بازی', icon: 'toy' },
-  { id: 'litter', label: 'خاک و بهداشت', icon: 'litter' },
+/* دسته‌ها حالا داخل سند کاتالوگ‌اند و از پنل مدیریت ساخته/ویرایش می‌شوند؛
+   این فقط مقدار اولیه است. «همه» دستهٔ واقعی نیست و فقط در UI اضافه می‌شود. */
+export const ALL_CATEGORY = { id: 'all', label: 'همه' }
+export const DEFAULT_CATEGORIES = [
+  { id: 'grooming', label: 'نظافت و گرومینگ' },
+  { id: 'collar', label: 'قلاده و بند' },
+  { id: 'bowl', label: 'ظرف و تغذیه' },
+  { id: 'toy', label: 'اسباب‌بازی' },
+  { id: 'litter', label: 'خاک و بهداشت' },
 ]
 
 const p = (id, name, category, price, pack, image, description, extra = {}) => ({
@@ -21,7 +23,9 @@ const p = (id, name, category, price, pack, image, description, extra = {}) => (
   image: `/products/${image}.webp`,
   description,
   inStock: true,
+  stock: null,                    // null = نامحدود؛ عدد = موجودی انبار که با هر سفارش کم می‌شود
   featured: false,
+  discount: null,                 // { type: 'percent'|'fixed', value, from, until }
   ...extra,
 })
 
@@ -148,7 +152,8 @@ export const DEFAULT_SETTINGS = {
   instagram: 'petnode',
   currency: 'تومان',
   note: 'قیمت‌ها برای کل بسته و به‌صورت عمده است.',
-  adminPassword: 'petnode',
+  lowStock: 5,                    // هشدار موجودی کم برای مدیر
+  pdfIntro: 'پت‌نُد تأمین‌کنندهٔ عمدهٔ اکسسوری حیوانات خانگی است. این کاتالوگ همهٔ کالاهای فعال را به تفکیک دسته، با تصویر، توضیح کوتاه و قیمت عمده نشان می‌دهد و در انتها فهرست کامل قیمت‌ها برای مقایسهٔ سریع آمده است.',
   // اگر کاشی‌های OSM برایتان کند بود، آدرس سرویس دیگری را بگذارید
   mapTiles: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
 
@@ -159,4 +164,25 @@ export const DEFAULT_SETTINGS = {
   bg: '#fff9fb',
   pattern: 'paws',
   cats: true,                     // استیکرهای گربه در پس‌زمینه
+}
+
+/* صفحه‌های متنی قابل ویرایش در پنل — بدنه با نحو سادهٔ «## تیتر» و «- مورد» */
+export const DEFAULT_PAGES = {
+  terms: {
+    title: 'شرایط و قوانین خرید',
+    body: `## شرایط سفارش عمده
+قیمت درج‌شده برای کل بسته است. حداقل سفارش یک بستهٔ کامل از هر کد کالا است. برای تیراژ بالاتر قیمت توافقی است — با شمارهٔ فروشگاه تماس بگیرید.
+
+## ارسال و تحویل
+- ارسال با باربری یا پست پیشتاز به سراسر کشور.
+- هزینهٔ ارسال در مقصد و بر عهدهٔ خریدار است.
+- سفارش‌های ثبت‌شده تا ساعت ۱۴ همان روز پردازش می‌شوند.
+
+## تعویض و مرجوعی
+کالای معیوب یا مغایر با سفارش تا ۷ روز پس از تحویل تعویض می‌شود. بسته‌بندی باید سالم و باز نشده باشد.
+
+## حریم خصوصی
+اطلاعات تماس و نشانی شما فقط برای پردازش و ارسال سفارش استفاده می‌شود و در اختیار شخص دیگری قرار نمی‌گیرد.`,
+    updatedAt: 0,
+  },
 }
