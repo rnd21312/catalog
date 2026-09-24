@@ -6,6 +6,7 @@
 import { useSyncExternalStore } from 'react'
 import { DEFAULT_CATEGORIES, DEFAULT_PAGES, DEFAULT_SETTINGS, SEED_PRODUCTS } from '../data/seed.js'
 import { api, getSession } from './api.js'
+import { checkPurge } from './pwa.js'
 
 export { ORDER_STATUS } from './shared.js'
 
@@ -69,10 +70,25 @@ function adopt(next) {
   state = normalize(next)
   persist(state)
   emit()
+  checkPurge(state.purgeAt)
 }
 
 let onSyncError = () => {}
 export const setSyncErrorHandler = (fn) => (onSyncError = fn)
+
+/* وضعیت ذخیره روی سرور — پنل مدیر نشانش می‌دهد تا «ذخیره نشد» هرگز بی‌صدا نماند
+   (باگ بنرها دقیقاً همین بود: PUT با ۴۱۳ رد می‌شد و فقط یک توست گذرا دیده می‌شد). */
+let sync = { state: 'idle', message: '', at: 0 }
+const syncListeners = new Set()
+function setSync(patch) {
+  sync = { ...sync, ...patch, at: Date.now() }
+  syncListeners.forEach((l) => l())
+}
+export const useSyncStatus = () =>
+  useSyncExternalStore(
+    (l) => (syncListeners.add(l), () => syncListeners.delete(l)),
+    () => sync,
+  )
 
 function commit(mutator) {
   const next = { ...state, ...mutator(state), rev: state.rev + 1, updatedAt: Date.now() }
@@ -81,53 +97,99 @@ function commit(mutator) {
   channel?.postMessage(next)
   emit()
   queue.push(mutator)
+  if (ENDPOINT && getSession('admin')) setSync({ state: 'pending', message: '' })
   clearTimeout(timer)
   timer = setTimeout(flush, 450)
 }
 
 /* ارسال به سرور با تأخیر کوتاه: تایپ در جدول به‌جای یک PUT در هر حرف،
-   یک PUT بعد از مکث می‌فرستد، و هم‌زمان فقط یک درخواست در راه است. */
+   یک PUT بعد از مکث می‌فرستد، و هم‌زمان فقط یک درخواست در راه است.
+   قطع اینترنت تغییرها را دور نمی‌ریزد: صف نگه داشته و چند ثانیه بعد دوباره فرستاده می‌شود. */
 let queue = []
 let timer = null
 let inflight = false
+let retryIn = 3000
+
+/** پاسخ PUT: اگر سرور سند را عوض کرده (تصویرها بیرون کشیده شده‌اند) نسخهٔ نهایی را می‌گیریم */
+function accept(r) {
+  if (r?.doc && !queue.length) {
+    state = normalize(r.doc)
+    persist(state)
+    channel?.postMessage(state)
+    emit()
+  }
+}
 
 async function flush() {
   if (!ENDPOINT || !getSession('admin')) {
     queue = []
+    setSync({ state: 'idle' })
     return
   }
   if (inflight) {
     timer = setTimeout(flush, 250)
     return
   }
+  if (!queue.length) return
   const batch = queue
   queue = []
   inflight = true
+  setSync({ state: 'saving' })
   try {
-    await api('catalog', { method: 'PUT', body: state, as: 'admin' })
+    accept(await api('catalog', { method: 'PUT', body: state, as: 'admin' }))
+    retryIn = 3000
+    setSync({ state: queue.length ? 'pending' : 'saved', message: '' })
   } catch (e) {
-    if (e.status !== 409) {
-      onSyncError(e.message)
-    } else {
+    if (e.status === 409) {
       // کس دیگری (ادمین دیگر یا سفارشی که موجودی را کم کرد) زودتر نوشته:
       // نسخهٔ سرور را می‌گیریم و تغییرهای خودمان را به ترتیب رویش دوباره اعمال می‌کنیم.
       try {
         const remote = normalize(await api('catalog'))
         let s = remote
         for (const m of [...batch, ...queue]) s = { ...s, ...m(s) }
+        queue = []
         state = { ...s, rev: remote.rev + 1, updatedAt: Date.now() }
         persist(state)
         channel?.postMessage(state)
         emit()
-        await api('catalog', { method: 'PUT', body: state, as: 'admin' })
+        accept(await api('catalog', { method: 'PUT', body: state, as: 'admin' }))
+        setSync({ state: 'saved', message: '' })
       } catch (e2) {
+        setSync({ state: 'error', message: e2.message })
         onSyncError(e2.message)
       }
+    } else if (e.status === 0 || e.status >= 500) {
+      // شبکه یا سرور موقتاً در دسترس نیست — دوباره تلاش
+      queue = [...batch, ...queue]
+      setSync({ state: 'offline', message: e.message })
+      clearTimeout(timer)
+      timer = setTimeout(flush, retryIn)
+      retryIn = Math.min(retryIn * 2, 60000)
+    } else {
+      setSync({ state: 'error', message: e.message })
+      onSyncError(e.message)
     }
   } finally {
     inflight = false
   }
 }
+
+/** تلاش دوباره از دکمهٔ پنل */
+export const retrySync = () => {
+  retryIn = 3000
+  if (!queue.length) queue.push(() => ({}))
+  clearTimeout(timer)
+  flush()
+}
+
+// بستن تب با تغییر ذخیره‌نشده: مرورگر هشدار می‌دهد
+window.addEventListener('beforeunload', (e) => {
+  if (queue.length || inflight) {
+    e.preventDefault()
+    e.returnValue = ''
+  }
+})
+window.addEventListener('online', () => queue.length && retrySync())
 
 // ---- همگام‌سازی لحظه‌ای ----
 channel?.addEventListener('message', (e) => {
@@ -150,6 +212,7 @@ async function pull() {
     // مشتری همیشه نسخهٔ سرور را می‌بیند (حتی اگر کش محلی‌اش جلوتر باشد)؛
     // مدیر فقط نسخهٔ جدیدتر را، و نه وقتی تغییری در راه دارد.
     if (getSession('admin') ? remote.rev > state.rev && !queue.length && !inflight : true) adopt(remote)
+    else checkPurge(remote.purgeAt)
   } catch {}
 }
 
@@ -157,9 +220,20 @@ if (ENDPOINT) {
   pull()
   setInterval(pull, 5000)
   document.addEventListener('visibilitychange', () => !document.hidden && pull())
+  // اعلان Push هم یعنی چیزی عوض شده — بی‌معطلی تازه می‌کنیم
+  window.addEventListener('petnode:push', () => pull())
 }
 
 export const refreshCatalog = pull
+
+/** مدیر: همهٔ دستگاه‌ها کش را پاک کنند و آخرین نسخه را بگیرند */
+export async function purgeAllClients() {
+  const r = await api('system/purge', { method: 'POST', body: {}, as: 'admin' })
+  // خود مدیر لازم نیست همین حالا صفحه‌اش دوباره بار شود
+  checkPurge(r.purgeAt, { silent: true })
+  await pull()
+  return r
+}
 
 // ---- React binding ----
 const subscribe = (l) => {

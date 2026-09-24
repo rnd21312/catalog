@@ -105,6 +105,8 @@ export default function Popup({ popups, loggedIn, onOpen, onCat }) {
   function close() {
     if (!box.current) return setShow(null)
     gsap.to(box.current, { opacity: 0, scale: 0.96, duration: 0.2, onComplete: () => setShow(null) })
+    // اگر تب پنهان باشد rAF می‌ایستد و پاپ‌آپ نیمه‌شفاف روی صفحه می‌ماند
+    setTimeout(() => setShow(null), 400)
   }
 
   if (!show) return null

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { isIOS, isStandalone } from '../lib/pwa.js'
 import { Icon } from './ui.jsx'
 
 /* نصب اپ.
@@ -6,16 +7,15 @@ import { Icon } from './ui.jsx'
    prompt() می‌زنیم — مرورگر فقط با ژست کاربر اجازه می‌دهد.
    iOS: چنین رویدادی ندارد، پس فقط راهنمای «افزودن به صفحهٔ اصلی» را نشان می‌دهیم. */
 
-const isStandalone = () =>
-  window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true
-
-const isIOS = () =>
-  /iphone|ipad|ipod/i.test(navigator.userAgent) ||
-  // آیپدهای جدید خودشان را مک معرفی می‌کنند
-  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+// رویداد ممکن است پیش از mount شدن React برسد؛ در سطح ماژول نگه داشته می‌شود
+let early = null
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault()
+  early = e
+})
 
 export function useInstall() {
-  const [deferred, setDeferred] = useState(null)
+  const [deferred, setDeferred] = useState(early)
   const [installed, setInstalled] = useState(isStandalone)
 
   useEffect(() => {
@@ -40,6 +40,7 @@ export function useInstall() {
     deferred.prompt()
     const { outcome } = await deferred.userChoice
     // رویداد یک‌بارمصرف است؛ اگر رد شد مرورگر بعداً دوباره می‌فرستد
+    early = null
     setDeferred(null)
     return outcome === 'accepted'
   }, [deferred])

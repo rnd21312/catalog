@@ -1,8 +1,9 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import gsap from 'gsap'
 import { setSyncErrorHandler, useCatalog } from './lib/store.js'
-import { useSession } from './lib/api.js'
+import { auth, useSession } from './lib/api.js'
 import { go } from './lib/nav.js'
+import { syncPushIdentity } from './lib/pwa.js'
 import { useTheme } from './lib/theme.js'
 import { ALL_CATEGORY } from './data/seed.js'
 import { toFa } from './lib/format.js'
@@ -19,9 +20,13 @@ import Dock from './components/Dock.jsx'
 import Stickers from './components/Stickers.jsx'
 import Popup from './components/Popup.jsx'
 import { NotifSheet, useNotifications } from './components/Notifications.jsx'
+import { followLink } from './components/Showcase.jsx'
 import { InstallGuide, useInstall } from './components/Install.jsx'
 import Contact from './components/Contact.jsx'
 import PrintSheet from './components/PrintSheet.jsx'
+import ExportSheet from './components/ExportSheet.jsx'
+import { FloatingBanner } from './components/Banners.jsx'
+import { PermissionsSheet, usePermissionPrompt } from './components/Permissions.jsx'
 import { Icon, Sheet, Toast } from './components/ui.jsx'
 
 const CART_KEY = 'petnode.cart'
@@ -93,6 +98,7 @@ export default function App() {
   const { products, settings, categories } = catalog
   useTheme(settings)
   const userSession = useSession('user')
+  const adminSession = useSession('admin')
   const { canInstall, needsManual, install } = useInstall()
   const [route, setRoute] = useState(routeOf)
   const [loading, setLoading] = useState(true)
@@ -109,7 +115,7 @@ export default function App() {
   const deferredQ = useDeferredValue(q)
 
   const [openId, setOpenId] = useState(null)
-  const [sheet, setSheet] = useState(null) // 'cart' | 'checkout' | 'contact' | 'install' | 'notifs'
+  const [sheet, setSheet] = useState(null) // 'cart' | 'checkout' | 'contact' | 'install' | 'notifs' | 'perms' | 'export'
 
   const notifs = useNotifications(route === 'admin' ? null : userSession ? 'user' : 'guest')
 
@@ -117,6 +123,27 @@ export default function App() {
     const t = setTimeout(() => setLoading(false), 380)
     return () => clearTimeout(t)
   }, [])
+
+  /* نشست‌ها: بازسازی از کوکی اگر حافظهٔ محلی پاک شده + توکن تازه (کاربر بیرون نمی‌افتد) */
+  useEffect(() => {
+    auth.restore()
+  }, [])
+
+  // اشتراک اعلان این دستگاه همیشه به حساب‌های واردشدهٔ فعلی وصل باشد
+  const identity = `${userSession?.user?.id || ''}|${adminSession?.admin?.id || ''}`
+  useEffect(() => {
+    syncPushIdentity()
+  }, [identity])
+
+  /* دسترسی‌ها (اعلان، موقعیت) در همان شروع — بعد از اسپلش */
+  const [needPerms, snoozePerms] = usePermissionPrompt({ enabled: route === 'shop' && !splash })
+  useEffect(() => {
+    if (needPerms && !sheet && !openId) {
+      setSheet('perms')
+      history.pushState({ sheet: true }, '')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needPerms])
 
   useEffect(() => {
     try {
@@ -135,6 +162,23 @@ export default function App() {
   useEffect(() => () => clearTimeout(toastTimer.current), [])
   useEffect(() => setSyncErrorHandler((m) => toast(`ذخیره روی سرور ناموفق بود: ${m}`)), [toast])
 
+  /* لینک مستقیم: ?p=محصول (PDF، اشتراک، اعلان) و ?cat=دسته (بنر، اعلان).
+     ?order= را صفحه‌های حساب و پنل خودشان می‌خوانند. */
+  const productsRef = useRef(products)
+  productsRef.current = products
+  const deepLink = useCallback(() => {
+    const qs = new URLSearchParams(location.search)
+    const id = qs.get('p')
+    const c = qs.get('cat')
+    if (!id && !c) return
+    history.replaceState({}, '', location.pathname)
+    if (c) setCat(c)
+    if (id && productsRef.current.some((p) => p.id === id)) {
+      setOpenId(id)
+      history.pushState({ sheet: true }, '')
+    }
+  }, [])
+
   /* ---- مسیر و دکمه بازگشت ---- */
   useEffect(() => {
     const onPop = () => {
@@ -142,6 +186,7 @@ export default function App() {
       // بازگشت، هر شیت بازی را می‌بندد
       setOpenId(null)
       setSheet(null)
+      deepLink()
     }
     window.addEventListener('popstate', onPop)
     window.addEventListener('hashchange', onPop)
@@ -149,18 +194,11 @@ export default function App() {
       window.removeEventListener('popstate', onPop)
       window.removeEventListener('hashchange', onPop)
     }
-  }, [])
+  }, [deepLink])
 
-  /* لینک مستقیم محصول (?p=id) — از PDF و اشتراک‌گذاری می‌آید */
   useEffect(() => {
-    const id = new URLSearchParams(location.search).get('p')
-    if (id && products.some((p) => p.id === id)) {
-      history.replaceState({}, '', location.pathname)
-      setOpenId(id)
-      history.pushState({ sheet: true }, '')
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    if (routeOf() === 'shop') deepLink()
+  }, [deepLink])
 
   const pushSheet = useCallback(() => history.pushState({ sheet: true }, ''), [])
   const closeSheet = useCallback(() => {
@@ -346,6 +384,11 @@ export default function App() {
             <div className="topbar__title display">{settings.storeName}</div>
           )}
           <div className="topbar__side">
+            {adminSession && (
+              <button className="iconbtn iconbtn--tint" onClick={() => go('/admin')} aria-label="پنل مدیریت">
+                <Icon name="shield" size={19} />
+              </button>
+            )}
             {canInstall && (
               <button
                 className="iconbtn iconbtn--tint"
@@ -405,17 +448,25 @@ export default function App() {
         onCat={setCat}
         categories={allCats}
         counts={counts}
-        onPrint={() => setPrinting(true)}
+        onPrint={() => openSheet('export')}
         printDisabled={list.length === 0}
       />
 
       <Sheet open={Boolean(current)} onClose={closeSheet} title="محصول">
         {current && (
           <ProductSheet
+            key={current.id}
             product={current}
             catalog={catalog}
             qty={cart[current.id] || 0}
+            cart={cart}
             onQty={setQty}
+            onOpen={(p) => setOpenId(p.id)}
+            onCat={(id) => {
+              closeSheet()
+              setCat(id)
+              window.scrollTo({ top: 0, behavior: 'smooth' })
+            }}
             onOpenCart={() => {
               // همان ورودی history نگه داشته می‌شود؛ فقط محتوای شیت عوض می‌شود
               setOpenId(null)
@@ -424,6 +475,38 @@ export default function App() {
             toast={toast}
           />
         )}
+      </Sheet>
+
+      <Sheet open={sheet === 'export'} onClose={closeSheet} title="دریافت کاتالوگ">
+        <ExportSheet
+          list={list}
+          catalog={catalog}
+          title={deferredQ.trim() ? `جست‌وجو: ${deferredQ.trim()}` : allCats.find((c) => c.id === cat)?.label}
+          toast={toast}
+          onPdf={() => {
+            closeSheet()
+            setPrinting(true)
+          }}
+        />
+      </Sheet>
+
+      <Sheet
+        open={sheet === 'perms'}
+        onClose={() => {
+          snoozePerms()
+          closeSheet()
+        }}
+        title="دسترسی‌ها"
+      >
+        <PermissionsSheet
+          canInstall={canInstall}
+          toast={toast}
+          onInstall={() => (needsManual ? setSheet('install') : install())}
+          onDone={() => {
+            snoozePerms()
+            closeSheet()
+          }}
+        />
       </Sheet>
 
       <Sheet open={sheet === 'cart'} onClose={closeSheet} title="سبد سفارش">
@@ -444,7 +527,14 @@ export default function App() {
       </Sheet>
 
       <Sheet open={sheet === 'notifs'} onClose={closeSheet} title="اعلان‌ها">
-        <NotifSheet state={notifs} />
+        <NotifSheet
+          state={notifs}
+          onInstall={() => setSheet('install')}
+          onLink={(l) => {
+            closeSheet()
+            followLink(l, { products, onOpen: openProduct, onCat: setCat })
+          }}
+        />
       </Sheet>
 
       <Sheet open={sheet === 'install'} onClose={closeSheet} title="نصب اپ">
@@ -464,6 +554,9 @@ export default function App() {
       </Sheet>
 
       {!splash && !sheet && !current && <Popup popups={catalog.popups} loggedIn={Boolean(userSession)} onOpen={openProduct} onCat={setCat} />}
+      {!splash && !sheet && !current && !searchOpen && (
+        <FloatingBanner banners={catalog.banners} cat={cat} q={deferredQ.trim()} ctx={{ products, onOpen: openProduct, onCat: setCat }} />
+      )}
 
       {printing && (
         <PrintSheet

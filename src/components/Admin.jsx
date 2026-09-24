@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { auth, useApi, useSession } from '../lib/api.js'
 import { price, toFa } from '../lib/format.js'
+import { go as navTo } from '../lib/nav.js'
+import { retrySync, useSyncStatus } from '../lib/store.js'
 import { can, isAvailable, ORDER_STATUS, ROLES, stockOf } from '../lib/shared.js'
 import { Icon, Sheet } from './ui.jsx'
 import { NotifList, PushToggle, useNotifications } from './Notifications.jsx'
+import { PermissionsSheet, usePermissionPrompt } from './Permissions.jsx'
 import { PasswordForm } from './Account.jsx'
 import AdminOrders from './AdminOrders.jsx'
 import AdminProducts from './AdminProducts.jsx'
@@ -85,11 +88,15 @@ function Gate({ toast, storeName }) {
               <span>نام نمایشی</span>
               <input value={f.name} onChange={set('name')} placeholder="مثلاً مدیر فروشگاه" />
             </label>
+            <label className="field">
+              <span>شمارهٔ موبایل (اختیاری — برای ورود از فرم اپ)</span>
+              <input value={f.phone || ''} onChange={set('phone')} inputMode="tel" placeholder="۰۹۱۲۱۲۳۴۵۶۷" style={{ direction: 'ltr', textAlign: 'right' }} />
+            </label>
           </>
         )}
 
         <label className="field">
-          <span>نام کاربری</span>
+          <span>{setup ? 'نام کاربری' : 'نام کاربری یا شمارهٔ موبایل'}</span>
           <input
             value={f.username}
             onChange={set('username')}
@@ -126,7 +133,12 @@ function Gate({ toast, storeName }) {
         <p className="note" style={{ margin: '14px 0 0' }}>
           پس از ۵ تلاش ناموفق، حساب ۱۵ دقیقه قفل می‌شود.
         </p>
-        <a className="link-btn" href="/" style={{ display: 'block', textAlign: 'center', marginTop: 8 }}>
+        <a
+          className="link-btn"
+          href="/"
+          onClick={(e) => (e.preventDefault(), navTo('/'))}
+          style={{ display: 'block', textAlign: 'center', marginTop: 8 }}
+        >
           بازگشت به فروشگاه
         </a>
       </form>
@@ -295,14 +307,51 @@ function Dashboard({ catalog, admin, go }) {
   )
 }
 
+/* --------------------------------------------------------- وضعیت ذخیره */
+const SYNC_LABEL = {
+  pending: ['در انتظار ذخیره…', 'new'],
+  saving: ['در حال ذخیره…', 'new'],
+  saved: ['ذخیره شد', 'ok'],
+  offline: ['آفلاین — دوباره تلاش می‌شود', 'bad'],
+  error: ['ذخیره نشد', 'bad'],
+}
+
+function SyncBadge() {
+  const s = useSyncStatus()
+  const [fresh, setFresh] = useState(false)
+  useEffect(() => {
+    if (s.state !== 'saved') return
+    setFresh(true)
+    const t = setTimeout(() => setFresh(false), 2500)
+    return () => clearTimeout(t)
+  }, [s.state, s.at])
+  if (s.state === 'idle' || (s.state === 'saved' && !fresh)) return null
+  const [label, tone] = SYNC_LABEL[s.state]
+  const bad = s.state === 'error' || s.state === 'offline'
+  return (
+    <button
+      className={`pill pill--${tone} syncbadge`}
+      onClick={bad ? retrySync : undefined}
+      title={s.message || label}
+      aria-live="polite"
+      style={{ cursor: bad ? 'pointer' : 'default' }}
+    >
+      {label}
+      {bad && ' · تلاش دوباره'}
+    </button>
+  )
+}
+
 /* --------------------------------------------------------- پوسته */
 export default function Admin({ catalog, toast }) {
   const session = useSession('admin')
   const admin = session?.admin
   const [section, setSection] = useState(() => localStorage.getItem('petnode.adminSection') || 'dashboard')
-  const [focusOrder, setFocusOrder] = useState(null)
-  const [sheet, setSheet] = useState(null) // 'notifs' | 'me'
+  // ?order=… از کلیک روی اعلان Push سفارش تازه
+  const [focusOrder, setFocusOrder] = useState(() => new URLSearchParams(location.search).get('order'))
+  const [sheet, setSheet] = useState(null) // 'notifs' | 'me' | 'perms'
   const notifs = useNotifications(admin ? 'admin' : null)
+  const [needPerms, snoozePerms] = usePermissionPrompt({ enabled: Boolean(admin), withLocation: false })
 
   // نقش ممکن است توسط مالک عوض شده باشد؛ با هر بار باز شدن پنل تازه می‌شود
   useEffect(() => {
@@ -310,6 +359,27 @@ export default function Admin({ catalog, toast }) {
     auth.refreshAdmin().catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.token])
+
+  useEffect(() => {
+    if (needPerms) setSheet((s) => s || 'perms')
+  }, [needPerms])
+
+  // کلیک روی اعلان وقتی پنل باز است (بدون بارگذاری دوباره)
+  useEffect(() => {
+    const onNav = () => {
+      const o = new URLSearchParams(location.search).get('order')
+      if (o) setFocusOrder(o)
+    }
+    window.addEventListener('popstate', onNav)
+    return () => window.removeEventListener('popstate', onNav)
+  }, [])
+
+  useEffect(() => {
+    if (!focusOrder || !admin) return
+    history.replaceState(history.state, '', location.pathname)
+    if (can(admin.role, 'orders')) setSection('orders')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusOrder, admin?.id])
 
   if (!admin) return <Gate toast={toast} storeName={catalog.settings.storeName} />
 
@@ -351,7 +421,7 @@ export default function Admin({ catalog, toast }) {
             </button>
           ))}
         </nav>
-        <a className="admin__shop" href="/" target="_blank" rel="noopener">
+        <a className="admin__shop" href="/" onClick={(e) => (e.preventDefault(), navTo('/'))}>
           <Icon name="house" size={16} />
           مشاهدهٔ فروشگاه
         </a>
@@ -361,6 +431,7 @@ export default function Admin({ catalog, toast }) {
         <header className="admin__top">
           <h1 className="display">{active.label}</h1>
           <div className="admin__tools">
+            <SyncBadge />
             <button className="iconbtn" onClick={() => setSheet('notifs')} aria-label="اعلان‌ها">
               <Icon name="bell" size={19} />
               {notifs.unread > 0 && <span className="dot-badge num">{toFa(notifs.unread)}</span>}
@@ -393,6 +464,24 @@ export default function Admin({ catalog, toast }) {
 
       <Sheet open={sheet === 'notifs'} onClose={() => setSheet(null)} title="اعلان‌های مدیریت">
         <AdminNotifSheet notifs={notifs} onLink={openLink} />
+      </Sheet>
+
+      <Sheet
+        open={sheet === 'perms'}
+        onClose={() => {
+          snoozePerms()
+          setSheet(null)
+        }}
+        title="اعلان‌های مدیریت"
+      >
+        <PermissionsSheet
+          admin
+          toast={toast}
+          onDone={() => {
+            snoozePerms()
+            setSheet(null)
+          }}
+        />
       </Sheet>
 
       <Sheet open={sheet === 'me'} onClose={() => setSheet(null)} title="حساب من">

@@ -98,6 +98,12 @@ function Foot({ settings, n, total }) {
       <span>{settings.storeName}</span>
       <span className="num">
         صفحهٔ {toFa(n)} از {toFa(total)}
+        {n > 1 && (
+          <span className="pdf-foot__toc" data-goto={0}>
+            {' '}
+            · ↑ فهرست مطالب
+          </span>
+        )}
       </span>
       <span className="num" data-href={settings.phone ? `tel:${settings.phone}` : undefined}>
         {toFa(settings.phone || '')}
@@ -225,7 +231,7 @@ function GridPage({ page, settings, site }) {
   )
 }
 
-function ListPage({ page, settings, first, site }) {
+function ListPage({ page, settings, first, pageOf }) {
   return (
     <>
       <header className="pdf-head">
@@ -250,13 +256,14 @@ function ListPage({ page, settings, first, site }) {
           {page.rows.map((r, i) =>
             r.head ? (
               <tr key={`h${r.head.id}`} className="pdf-table__cat">
-                <td colSpan={6}>
+                <td colSpan={6} data-goto={pageOf.get(`c:${r.head.id}`)}>
                   {r.head.label} <span className="num">({toFa(r.head.items.length)})</span>
                 </td>
               </tr>
             ) : (
               <tr key={r.p.id} className={i % 2 ? 'z' : ''}>
-                <td data-href={`${site}/?p=${encodeURIComponent(r.p.id)}`}>{r.p.name}</td>
+                {/* نام کالا → صفحهٔ همان کالا (با تصویر) داخل همین PDF */}
+                <td data-goto={pageOf.get(r.p.id)}>{r.p.name}</td>
                 <td>{r.p.pack}</td>
                 <td>{r.p.priceUnit}</td>
                 <td className="num">{discountPercent(r.p) ? `٪${toFa(discountPercent(r.p))}` : '—'}</td>
@@ -271,11 +278,50 @@ function ListPage({ page, settings, first, site }) {
   )
 }
 
+/* لینک‌ها و بوکمارک‌های PDF را خودمان می‌نویسیم، نه با pdf.link / outline پیش‌فرض jsPDF:
+   - jsPDF لینک داخلی را با /Dest می‌سازد که خیلی از نمایشگرهای موبایل نادیده‌اش
+     می‌گیرند؛ اینجا اکشن استاندارد /GoTo با /Fit است که همه‌جا کار می‌کند.
+   - عنوان بوکمارک‌های jsPDF لاتین-۱ نوشته می‌شود و فارسی خراب می‌شد؛ اینجا UTF-16BE (hex). */
+const n2 = (x) => Number(x).toFixed(2)
+const pdfStr = (s) => '(' + encodeURI(String(s)).replace(/%25/g, '%').replace(/[\\()]/g, (c) => '\\' + c) + ')'
+const utf16hex = (s) => {
+  let h = 'FEFF'
+  for (let i = 0; i < s.length; i++) h += s.charCodeAt(i).toString(16).padStart(4, '0').toUpperCase()
+  return `<${h}>`
+}
+
+function wireLinks(pdf, links) {
+  pdf.internal.events.subscribe('putPage', ({ pageNumber }) => {
+    const list = links.get(pageNumber)
+    if (!list?.length) return
+    const annots = list.map(({ rect: [x, y, w, h], goto, url }) => {
+      // مختصات PDF از پایین صفحه است
+      const r = `/Rect [${n2(x)} ${n2(A4.h - y - h)} ${n2(x + w)} ${n2(A4.h - y)}]`
+      const action = goto
+        ? `/A << /S /GoTo /D [${pdf.internal.getPageInfo(goto).objId} 0 R /Fit] >>`
+        : `/A << /S /URI /URI ${pdfStr(url)} >>`
+      return `<< /Type /Annot /Subtype /Link ${r} /Border [0 0 0] ${action} >>`
+    })
+    pdf.internal.write(`/Annots [${annots.join(' ')}]`)
+  })
+  pdf.outline.makeString = utf16hex
+  // پنل بوکمارک‌ها در نمایشگرهای دسکتاپ از اول باز باشد
+  pdf.internal.events.subscribe('putCatalog', () => pdf.internal.write('/PageMode /UseOutlines'))
+}
+
 export default function PrintSheet({ products, catalog, title, onDone, toast }) {
   const { settings, categories } = catalog
   const root = useRef(null)
   const site = location.origin
   const { pages, toc, cats } = plan(products, categories)
+
+  // شمارهٔ صفحهٔ (صفرمبنا) هر دسته و هر کالا — برای لینک‌های داخلی و بوکمارک
+  const pageOf = new Map()
+  pages.forEach((pg, i) => {
+    if (pg.kind !== 'grid') return
+    if (!pageOf.has(`c:${pg.cat.id}`)) pageOf.set(`c:${pg.cat.id}`, i)
+    pg.items.forEach((p) => pageOf.set(p.id, i))
+  })
 
   useEffect(() => {
     let dead = false
@@ -299,6 +345,8 @@ export default function PrintSheet({ products, catalog, title, onDone, toast }) 
         pdf.setProperties({ title: `${settings.storeName} — کاتالوگ`, creator: settings.storeName })
         const k = A4.w / PAGE.w // px → pt
         const els = [...root.current.querySelectorAll('.pdf-page')]
+        const links = new Map() // شمارهٔ صفحه (یک‌مبنا) → ناحیه‌های کلیک‌پذیر
+        wireLinks(pdf, links)
 
         for (let i = 0; i < els.length; i++) {
           if (dead) return
@@ -310,13 +358,29 @@ export default function PrintSheet({ products, catalog, title, onDone, toast }) 
 
           // ناحیه‌های کلیک‌پذیر روی همان جای متن
           const box = el.getBoundingClientRect()
+          const here = []
           el.querySelectorAll('[data-href],[data-goto]').forEach((a) => {
             const r = a.getBoundingClientRect()
+            if (!r.width || !r.height) return
             const rect = [(r.left - box.left) * k, (r.top - box.top) * k, r.width * k, r.height * k]
-            if (a.dataset.goto) pdf.link(...rect, { pageNumber: Number(a.dataset.goto) + 1 })
-            else if (a.dataset.href) pdf.link(...rect, { url: a.dataset.href })
+            if (a.dataset.goto !== undefined && a.dataset.goto !== '') {
+              const to = Number(a.dataset.goto) + 1
+              if (to >= 1 && to <= els.length && to !== i + 1) here.push({ rect, goto: to })
+            } else if (a.dataset.href) here.push({ rect, url: a.dataset.href })
           })
+          links.set(i + 1, here)
         }
+
+        // بوکمارک‌ها: جلد، هر دسته (و کالاهایش زیر آن)، فهرست قیمت‌ها
+        pdf.outline.add(null, 'جلد و فهرست مطالب', { pageNumber: 1 })
+        cats.forEach((c) => {
+          const start = pageOf.get(`c:${c.id}`)
+          if (start === undefined) return
+          const node = pdf.outline.add(null, `${c.label} (${toFa(c.items.length)})`, { pageNumber: start + 1 })
+          c.items.forEach((p) => pdf.outline.add(node, p.name, { pageNumber: pageOf.get(p.id) + 1 }))
+        })
+        const listAt = pages.findIndex((p) => p.kind === 'list')
+        if (listAt >= 0) pdf.outline.add(null, 'فهرست قیمت‌ها', { pageNumber: listAt + 1 })
 
         const stamp = new Date().toISOString().slice(0, 10)
         pdf.save(`${settings.storeName || 'catalog'}-${stamp}.pdf`)
@@ -353,7 +417,7 @@ export default function PrintSheet({ products, catalog, title, onDone, toast }) 
             <Cover settings={settings} toc={toc} count={products.length} title={title} site={site} catCount={cats.length} />
           )}
           {pg.kind === 'grid' && <GridPage page={pg} settings={settings} site={site} />}
-          {pg.kind === 'list' && <ListPage page={pg} settings={settings} site={site} first={i === listFirst} />}
+          {pg.kind === 'list' && <ListPage page={pg} settings={settings} pageOf={pageOf} first={i === listFirst} />}
           <Foot settings={settings} n={i + 1} total={pages.length} />
         </section>
       ))}

@@ -185,6 +185,33 @@ const esc = (v) => {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
+/** CSV کاتالوگ برای مشتری — همان فهرستی که روی صفحه است، به ترتیب دسته‌ها، با BOM برای اکسل */
+export function productsCsv(products, { categories, settings }) {
+  const site = location.origin
+  const head = ['کد کالا', 'نام کالا', 'دسته', 'بسته‌بندی', 'قیمت برای', 'قیمت پایه', 'تخفیف ٪', 'قیمت نهایی', 'واحد پول', 'وضعیت', 'توضیحات', 'لینک سفارش']
+  const rows = byCategory(products, categories).flatMap((g) =>
+    g.rows.map((p) =>
+      [
+        p.id.toUpperCase(),
+        p.name,
+        g.label,
+        p.pack,
+        p.priceUnit,
+        p.price,
+        discountPercent(p) || '',
+        finalPrice(p),
+        settings.currency,
+        isAvailable(p) ? 'موجود' : 'ناموجود',
+        p.description,
+        `${site}/?p=${encodeURIComponent(p.id)}`,
+      ]
+        .map(esc)
+        .join(','),
+    ),
+  )
+  return '﻿' + [head.map(esc).join(','), ...rows].join('\r\n')
+}
+
 /** CSV سفارش‌ها با BOM (بدون BOM اکسل فارسی را به‌هم می‌ریزد) */
 export function ordersCsv(orders) {
   const head = ['کد', 'تاریخ', 'وضعیت', 'نام', 'شماره', 'نشانی', 'پلاک', 'طبقه', 'واحد', 'lat', 'lng', 'اقلام', 'جمع کالا', 'تخفیف', 'مبلغ نهایی']

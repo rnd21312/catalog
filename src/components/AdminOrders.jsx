@@ -197,7 +197,12 @@ export default function AdminOrders({ catalog, toast, focus, onFocused }) {
   // سفارش‌های تازه بدون رفرش دستی
   useEffect(() => {
     const t = setInterval(() => !document.hidden && reload(), 30000)
-    return () => clearInterval(t)
+    // سفارش تازه با Push همان لحظه در فهرست می‌نشیند
+    window.addEventListener('petnode:push', reload)
+    return () => {
+      clearInterval(t)
+      window.removeEventListener('petnode:push', reload)
+    }
   }, [reload])
 
   // از اعلان «سفارش تازه» مستقیم باز شود

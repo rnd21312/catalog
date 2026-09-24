@@ -3,7 +3,7 @@ import { api, useApi } from '../lib/api.js'
 import { price, toFa } from '../lib/format.js'
 import { can, fromLocalInput, ROLES, toLocalInput } from '../lib/shared.js'
 import { addressLine } from './AddressForm.jsx'
-import { fmtWhen, NOTIF_TYPES } from './Notifications.jsx'
+import { fmtWhen, NOTIF_TYPES, PushToggle } from './Notifications.jsx'
 import { ConfirmButton, Empty, Icon, Sheet, SkeletonRows, Switch } from './ui.jsx'
 
 const fmtDay = (ts) => (ts ? new Intl.DateTimeFormat('fa-IR', { dateStyle: 'medium' }).format(new Date(ts)) : '—')
@@ -20,19 +20,26 @@ async function run(fn, toast, ok) {
 }
 
 /* ================================================================ ارسال اعلان */
-const blankNotif = { title: '', body: '', type: 'news', audience: 'all', link: '', until: null }
+const DEVICE_LABEL = { mobile: 'گوشی', tablet: 'تبلت', desktop: 'کامپیوتر' }
+const blankNotif = { title: '', body: '', type: 'news', audience: 'all', link: '', until: null, push: true, devices: ['mobile', 'tablet', 'desktop'] }
 
-function Composer({ onSent, toast, users, preset }) {
+function Composer({ onSent, toast, users, preset, stats }) {
   const [n, setN] = useState({ ...blankNotif, ...preset })
   const [busy, setBusy] = useState(false)
   const set = (k) => (e) => setN({ ...n, [k]: e.target.value })
+  const toggleDevice = (d) => setN({ ...n, devices: n.devices.includes(d) ? n.devices.filter((x) => x !== d) : [...n.devices, d] })
 
   const send = async (e) => {
     e.preventDefault()
     setBusy(true)
-    const ok = await run(() => api('notifications', { method: 'POST', body: n, as: 'admin' }), toast, 'اعلان ارسال شد')
+    let res = null
+    const ok = await run(async () => {
+      res = await api('notifications', { method: 'POST', body: n, as: 'admin' })
+    }, toast)
     setBusy(false)
     if (ok) {
+      const p = res?.item?.pushed
+      toast(p?.targets ? `اعلان ارسال شد — به ${toFa(p.sent)} دستگاه رسید` : 'اعلان در مرکز اعلان منتشر شد')
       setN({ ...blankNotif })
       onSent()
     }
@@ -42,8 +49,22 @@ function Composer({ onSent, toast, users, preset }) {
     <form className="panel" onSubmit={send}>
       <div className="panel__head">
         <h3 className="display">ارسال اعلان تازه</h3>
-        <span>در مرکز اعلان سایت و اعلان مرورگر</span>
+        <span>مرکز اعلان سایت + اعلان گوشی/کامپیوتر (حتی وقتی اپ بسته است)</span>
       </div>
+      {stats && (
+        <div className="stat stat--mini">
+          <div>
+            <b className="num">{toFa(stats.total)}</b>
+            <span>دستگاه با اعلان فعال</span>
+          </div>
+          {Object.entries(DEVICE_LABEL).map(([k, v]) => (
+            <div key={k}>
+              <b className="num">{toFa(stats.devices?.[k] || 0)}</b>
+              <span>{v}</span>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="row2">
         <label className="field">
           <span>نوع</span>
@@ -89,7 +110,18 @@ function Composer({ onSent, toast, users, preset }) {
           <input type="datetime-local" value={toLocalInput(n.until)} onChange={(e) => setN({ ...n, until: fromLocalInput(e.target.value) })} />
         </label>
       </div>
-      <button className="btn btn--dark btn--block" disabled={busy || !n.title.trim()}>
+      <Switch label="ارسال به‌صورت اعلان روی دستگاه‌ها (Push)" checked={n.push} onChange={(v) => setN({ ...n, push: v })} />
+      {n.push && (
+        <div className="devpick" role="group" aria-label="دستگاه‌های گیرنده">
+          {Object.entries(DEVICE_LABEL).map(([k, v]) => (
+            <button type="button" key={k} className={`chip ${n.devices.includes(k) ? 'chip--on' : ''}`} aria-pressed={n.devices.includes(k)} onClick={() => toggleDevice(k)}>
+              <Icon name={k === 'desktop' ? 'grid' : 'phone'} size={14} />
+              {v}
+            </button>
+          ))}
+        </div>
+      )}
+      <button className="btn btn--dark btn--block" disabled={busy || !n.title.trim() || (n.push && !n.devices.length)}>
         <Icon name="megaphone" size={16} />
         {busy ? 'در حال ارسال…' : 'ارسال اعلان'}
       </button>
@@ -100,12 +132,22 @@ function Composer({ onSent, toast, users, preset }) {
 export function AdminNotify({ toast, admin }) {
   const { data, reload } = useApi('notifications?manage=1', 'admin')
   const users = useApi('users', 'admin', { enabled: can(admin.role, 'users') })
+  const stats = useApi('push/stats', 'admin')
   const list = data?.items || []
   const audLabel = (a) => ({ all: 'همه', users: 'مشتریان', admins: 'مدیران' })[a] || 'یک کاربر'
 
   return (
     <>
-      <Composer onSent={reload} toast={toast} users={users.data?.items} />
+      <PushToggle />
+      <Composer
+        onSent={() => {
+          reload()
+          stats.reload()
+        }}
+        toast={toast}
+        users={users.data?.items}
+        stats={stats.data}
+      />
       <div className="panel">
         <div className="panel__head">
           <h3 className="display">اعلان‌های ارسال‌شده</h3>
@@ -124,6 +166,7 @@ export function AdminNotify({ toast, admin }) {
                 <span>
                   {fmtWhen(n.createdAt)} · {audLabel(n.audience)}
                   {n.until ? ` · تا ${fmtDay(n.until)}` : ''}
+                  {n.pushed?.targets ? ` · Push به ${toFa(n.pushed.sent)} دستگاه` : ''}
                 </span>
               </div>
               <button
@@ -315,11 +358,11 @@ const roleHelp = {
 
 function AdminEditor({ item, me, onClose, onChanged, toast }) {
   const isNew = !item.id
-  const [a, setA] = useState({ username: '', name: '', role: 'editor', password: '', active: true, ...item })
+  const [a, setA] = useState({ username: '', name: '', phone: '', role: 'editor', password: '', active: true, ...item })
   const set = (k) => (e) => setA({ ...a, [k]: e.target.value })
 
   const save = async () => {
-    const body = isNew ? a : { name: a.name, role: a.role, active: a.active, ...(a.password ? { password: a.password } : {}) }
+    const body = isNew ? a : { name: a.name, phone: a.phone || '', role: a.role, active: a.active, ...(a.password ? { password: a.password } : {}) }
     const ok = await run(
       () => api(isNew ? 'admins' : `admins/${a.id}`, { method: isNew ? 'POST' : 'PATCH', body, as: 'admin' }),
       toast,
@@ -344,6 +387,11 @@ function AdminEditor({ item, me, onClose, onChanged, toast }) {
             <input value={a.name} onChange={set('name')} />
           </label>
         </div>
+        <label className="field" data-stagger>
+          <span>شمارهٔ موبایل (اختیاری)</span>
+          <input value={a.phone || ''} onChange={set('phone')} inputMode="tel" className="ltr" placeholder="۰۹۱۲۱۲۳۴۵۶۷" />
+          <span className="field__hint">با این شماره و رمز، مدیر از همان فرم «ورود» اپ هم وارد پنل می‌شود — بدون تایپ آدرس /admin.</span>
+        </label>
         <fieldset className="box" data-stagger>
           <legend>نقش و دسترسی</legend>
           {Object.entries(ROLES).map(([k, r]) => (
@@ -416,7 +464,8 @@ export function AdminAdmins({ toast, admin }) {
                 {a.id === admin.id && <span className="chip__n">شما</span>}
               </b>
               <span>
-                <span className="ltr">@{a.username}</span> · آخرین ورود {fmtDay(a.lastLoginAt)}
+                <span className="ltr">@{a.username}</span>
+                {a.phone ? <span className="num"> · {toFa(a.phone)}</span> : null} · آخرین ورود {fmtDay(a.lastLoginAt)}
               </span>
             </div>
             <span className={`pill ${a.active === false ? 'pill--bad' : a.role === 'owner' ? 'pill--new' : 'pill--ok'}`}>

@@ -1,16 +1,17 @@
 // لایهٔ ارتباط با API + نشست‌های کاربر و مدیر.
-// توکن مدیر در sessionStorage (با بستن مرورگر پاک می‌شود)، توکن مشتری در localStorage
-// (تا مشتری هر بار لازم نباشد وارد شود). رمز عبور هیچ‌جا ذخیره نمی‌شود.
+// هر دو نشست در localStorage می‌مانند تا بستن اپ/مرورگر کسی را بیرون نیندازد، و سرور
+// یک کوپی HttpOnly هم در کوکی نگه می‌دارد؛ اگر مرورگر حافظهٔ محلی را پاک کند (سافاری،
+// پاک‌سازی داده) اپ در شروع با auth/restore نشست را برمی‌گرداند. رمز عبور هیچ‌جا ذخیره نمی‌شود.
 
 import { useEffect, useState, useSyncExternalStore, useCallback } from 'react'
 
 const BASE = '/api/'
 const KEYS = { admin: 'petnode.adminSession', user: 'petnode.userSession' }
-const box = { admin: sessionStorage, user: localStorage }
 
 const readSession = (kind) => {
   try {
-    return JSON.parse(box[kind].getItem(KEYS[kind])) || null
+    const raw = localStorage.getItem(KEYS[kind]) ?? sessionStorage.getItem(KEYS[kind])
+    return JSON.parse(raw) || null
   } catch {
     return null
   }
@@ -20,23 +21,29 @@ const sessions = { admin: readSession('admin'), user: readSession('user') }
 const listeners = new Set()
 const emit = () => listeners.forEach((l) => l())
 
+// نسخهٔ قبلی نشست مدیر را در sessionStorage نگه می‌داشت (با بستن اپ پاک می‌شد)
+try {
+  if (sessions.admin && !localStorage.getItem(KEYS.admin)) localStorage.setItem(KEYS.admin, JSON.stringify(sessions.admin))
+  sessionStorage.removeItem(KEYS.admin)
+} catch {}
+
 export function setSession(kind, value) {
   sessions[kind] = value
   try {
-    if (value) box[kind].setItem(KEYS[kind], JSON.stringify(value))
-    else box[kind].removeItem(KEYS[kind])
+    if (value) localStorage.setItem(KEYS[kind], JSON.stringify(value))
+    else localStorage.removeItem(KEYS[kind])
   } catch {
-    /* حافظه در دسترس نیست — نشست فقط در همین صفحه می‌ماند */
+    /* حافظه در دسترس نیست — نشست در همین صفحه و در کوکی سرور می‌ماند */
   }
   emit()
 }
 
-// نشست مشتری بین تب‌ها هم‌گام بماند
+// نشست‌ها بین تب‌ها هم‌گام بمانند
 window.addEventListener('storage', (e) => {
-  if (e.key === KEYS.user) {
-    sessions.user = readSession('user')
-    emit()
-  }
+  const kind = e.key === KEYS.user ? 'user' : e.key === KEYS.admin ? 'admin' : null
+  if (!kind) return
+  sessions[kind] = readSession(kind)
+  emit()
 })
 
 const subscribe = (l) => {
@@ -57,6 +64,7 @@ export async function api(path, { method = 'GET', body, as } = {}) {
     res = await fetch(BASE + path, {
       method,
       cache: 'no-store',
+      credentials: 'same-origin',
       headers: {
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -74,7 +82,7 @@ export async function api(path, { method = 'GET', body, as } = {}) {
   }
   if (!res.ok) {
     // توکن باطل شده (تغییر رمز، غیرفعال‌سازی، انقضا) → نشست پاک می‌شود
-    if (res.status === 401 && as && token) setSession(as, null)
+    if (res.status === 401 && as && token && sessions[as]?.token === token) setSession(as, null)
     throw Object.assign(new Error(data?.error || `خطای سرور (${res.status})`), { status: res.status, data })
   }
   return data
@@ -102,7 +110,20 @@ export function useApi(path, as, { enabled = true } = {}) {
 }
 
 /* ---------------- اکشن‌های نشست ---------------- */
+const logoutHooks = new Set()
+/** push.js اینجا ثبت می‌کند تا با خروج، اشتراک اعلان این دستگاه از حساب جدا شود */
+export const onLogout = (fn) => logoutHooks.add(fn)
+
+async function signOut(kind) {
+  logoutHooks.forEach((fn) => fn(kind))
+  setSession(kind, null)
+  try {
+    await api('auth/logout', { method: 'POST', body: { kind } })
+  } catch {}
+}
+
 export const auth = {
+  /** ورود پنل مدیریت با نام کاربری یا شمارهٔ موبایل */
   async adminLogin(username, password) {
     setSession('admin', await api('auth/admin/login', { method: 'POST', body: { username, password } }))
   },
@@ -114,22 +135,28 @@ export const auth = {
   },
   async refreshAdmin() {
     if (!sessions.admin) return
-    const { admin } = await api('auth/admin/me', { as: 'admin' })
-    setSession('admin', { ...sessions.admin, admin })
+    const r = await api('auth/admin/me', { as: 'admin' })
+    setSession('admin', { ...sessions.admin, ...r })
   },
-  adminLogout: () => setSession('admin', null),
+  adminLogout: () => signOut('admin'),
 
-  async login(phone, password) {
-    setSession('user', await api('auth/login', { method: 'POST', body: { phone, password } }))
+  /**
+   * ورود یکپارچهٔ فرم «حساب من»: شماره یا نام کاربری مدیر.
+   * خروجی: { user: bool, admin: bool } — کدام نشست‌ها باز شدند
+   */
+  async login(id, password) {
+    const r = await api('auth/login', { method: 'POST', body: { phone: id, password } })
+    if (r.adminSession) setSession('admin', r.adminSession)
+    if (r.token) setSession('user', { token: r.token, user: r.user })
+    return { user: Boolean(r.token), admin: Boolean(r.adminSession) }
   },
   async register(body) {
     setSession('user', await api('auth/register', { method: 'POST', body }))
   },
   async refreshUser() {
-    const s = sessions.user
-    if (!s) return
-    const { user } = await api('me', { as: 'user' })
-    setSession('user', { ...sessions.user, user })
+    if (!sessions.user) return
+    const r = await api('me', { as: 'user' })
+    setSession('user', { ...sessions.user, ...r })
   },
   async updateProfile(patch) {
     const { user } = await api('me', { method: 'PATCH', body: patch, as: 'user' })
@@ -139,5 +166,27 @@ export const auth = {
   async userPassword(current, next) {
     setSession('user', await api('me/password', { method: 'POST', body: { current, next }, as: 'user' }))
   },
-  logout: () => setSession('user', null),
+  logout: () => signOut('user'),
+
+  /**
+   * شروع اپ: اگر نشستی در حافظهٔ محلی نیست از کوکی سرور بازسازی می‌شود،
+   * و نشست‌های موجود توکن تازه می‌گیرند (نشست لغزان — کاربر فعال هرگز منقضی نمی‌شود).
+   */
+  async restore() {
+    try {
+      if (!sessions.user || !sessions.admin) {
+        const r = await api('auth/restore', { method: 'POST', body: {} })
+        if (r.user && !sessions.user) setSession('user', r.user)
+        if (r.admin && !sessions.admin) setSession('admin', r.admin)
+      }
+      await Promise.allSettled([auth.refreshUser(), auth.refreshAdmin()])
+    } catch {
+      /* آفلاین — نشست‌های محلی سر جایشان می‌مانند */
+    }
+  },
 }
+
+// مرورگر را وادار می‌کنیم حافظهٔ این سایت را «ماندگار» نگه دارد (نه قابل‌حذف در کمبود فضا)
+try {
+  navigator.storage?.persist?.()
+} catch {}

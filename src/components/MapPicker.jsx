@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { lastPosition } from '../lib/pwa.js'
 import { Icon } from './ui.jsx'
 
 /* انتخاب موقعیت با الگوی «سنجاق ثابت وسط»:
@@ -17,10 +18,12 @@ export default function MapPicker({ value, onChange, tiles }) {
   useEffect(() => {
     if (map.current || !box.current) return
 
-    const start = value?.lat ? [value.lat, value.lng] : TEHRAN
+    // موقعیتی که کاربر در شروع اجازه داده، نقطهٔ شروع نقشه است
+    const near = lastPosition()
+    const start = value?.lat ? [value.lat, value.lng] : near ? [near.lat, near.lng] : TEHRAN
     const m = L.map(box.current, {
       center: start,
-      zoom: value?.lat ? 16 : 12,
+      zoom: value?.lat || near ? 16 : 12,
       zoomControl: false,
       attributionControl: true,
     })

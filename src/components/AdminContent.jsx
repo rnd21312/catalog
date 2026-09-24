@@ -3,6 +3,7 @@ import { actions, uid } from '../lib/store.js'
 import { toFa } from '../lib/format.js'
 import { fromLocalInput, inWindow, toLocalInput } from '../lib/shared.js'
 import { ConfirmButton, Empty, Icon, Img, ImagePick, RichText, Sheet, Switch } from './ui.jsx'
+import { ANIMS, BANNER_SIZES, BannerView, bannerOf, GRID_MODES, PLACEMENTS, SCOPES } from './Banners.jsx'
 
 /* ================================================================ ابزار مشترک */
 
@@ -301,37 +302,210 @@ export function AdminCategories({ catalog, toast }) {
 }
 
 /* ================================================================ بنرها */
-const blankBanner = { title: '', subtitle: '', cta: '', image: '', bg: '', link: '', active: true, from: null, until: null }
+const blankBanner = bannerOf({
+  title: '',
+  subtitle: '',
+  cta: '',
+  badge: '',
+  image: '',
+  alt: '',
+  bg: '',
+  link: '',
+  active: true,
+  from: null,
+  until: null,
+})
+
+/** «کجا و چطور» یک بنر در یک خط — برای فهرست پنل */
+const bannerWhere = (b, catalog) => {
+  const x = bannerOf(b)
+  const where =
+    x.placement === 'grid'
+      ? x.gridMode === 'every'
+        ? `هر ${toFa(x.gridAt)} محصول`
+        : x.gridMode === 'random'
+          ? 'بین محصولات، جای تصادفی'
+          : `بعد از محصول ${toFa(x.gridAt)}`
+      : x.placement === 'floating'
+        ? `شناور بعد از ${toFa(x.floatDelay)} ثانیه`
+        : PLACEMENTS[x.placement]
+  const scope = x.scope === 'cats' ? (x.cats || []).map((id) => catalog.categories.find((c) => c.id === id)?.label).filter(Boolean).join('، ') || 'هیچ دسته‌ای' : SCOPES[x.scope]
+  return `${BANNER_SIZES[x.size]?.label} · ${where} · ${scope}`
+}
 
 function BannerEditor({ item, catalog, toast, onClose, onSave, onDelete }) {
-  const [b, setB] = useState(item)
-  const set = (k) => (e) => setB({ ...b, [k]: e.target.value })
+  const [b, setB] = useState(() => bannerOf(item))
+  const set = (k, num) => (e) => setB({ ...b, [k]: num ? Math.max(0, Number(e.target.value) || 0) : e.target.value })
+  const size = BANNER_SIZES[b.size]
+  const toggleCat = (id) => setB({ ...b, cats: b.cats.includes(id) ? b.cats.filter((x) => x !== id) : [...b.cats, id] })
+
   return (
     <EditorShell onClose={onClose} onSave={() => onSave(b)} onDelete={onDelete} canSave={Boolean(b.image || b.title)}>
+      {/* پیش‌نمایش زنده — همان کامپوننتی که در فروشگاه رندر می‌شود */}
+      <div className={`bnpreview bnpreview--${b.placement === 'floating' ? 'float' : b.size}`} data-stagger aria-hidden="true">
+        {b.image || b.title ? (
+          <BannerView b={b.placement === 'floating' ? { ...b, size: b.image && !b.title ? 'strip' : 'float' } : b} ctx={{}} reveal={false} />
+        ) : (
+          <span>پیش‌نمایش بنر اینجا دیده می‌شود</span>
+        )}
+      </div>
+
+      <fieldset className="box" data-stagger>
+        <legend>اندازه</legend>
+        <div className="seg seg--sizes">
+          {Object.entries(BANNER_SIZES).map(([k, v]) => (
+            <button key={k} type="button" className={b.size === k ? 'on' : ''} onClick={() => setB({ ...b, size: k })} aria-pressed={b.size === k}>
+              <span className={`szprev szprev--${k}`} />
+              <b>{v.label}</b>
+              <small>{v.hint}</small>
+            </button>
+          ))}
+        </div>
+      </fieldset>
+
       <div data-stagger>
-        <ImagePick value={b.image} onChange={(image) => setB((x) => ({ ...x, image }))} max={1400} toast={toast} wide label="تصویر بنر (افقی ۲:۱)" />
+        <ImagePick
+          value={b.image}
+          onChange={(image) => setB((x) => ({ ...x, image }))}
+          max={b.size === 'card' ? 900 : 1600}
+          toast={toast}
+          wide={b.size !== 'card'}
+          label={`تصویر بنر (${size?.hint})`}
+        />
       </div>
-      <div className="row2" data-stagger>
+
+      <fieldset className="box" data-stagger>
+        <legend>جای نمایش</legend>
+        <div className="row2">
+          <label className="field">
+            <span>کجا</span>
+            <select value={b.placement} onChange={set('placement')}>
+              {Object.entries(PLACEMENTS).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>در کدام صفحه‌ها</span>
+            <select value={b.scope} onChange={set('scope')}>
+              {Object.entries(SCOPES).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        {b.scope === 'cats' && (
+          <div className="devpick" role="group" aria-label="دسته‌ها">
+            {catalog.categories.map((c) => (
+              <button type="button" key={c.id} className={`chip ${b.cats.includes(c.id) ? 'chip--on' : ''}`} aria-pressed={b.cats.includes(c.id)} onClick={() => toggleCat(c.id)}>
+                {c.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {b.placement === 'grid' && (
+          <div className="row2">
+            <label className="field">
+              <span>چیدمان بین محصولات</span>
+              <select value={b.gridMode} onChange={set('gridMode')}>
+                {Object.entries(GRID_MODES).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {b.gridMode !== 'random' && (
+              <label className="field">
+                <span>{b.gridMode === 'every' ? 'هر چند محصول' : 'بعد از محصول شمارهٔ'}</span>
+                <input type="number" min={b.gridMode === 'every' ? 1 : 0} max="500" value={b.gridAt} onChange={set('gridAt', true)} className="ltr" />
+              </label>
+            )}
+          </div>
+        )}
+
+        {b.placement === 'floating' && (
+          <>
+            <div className="row2">
+              <label className="field">
+                <span>ظاهر شدن بعد از (ثانیه)</span>
+                <input type="number" min="0" max="300" value={b.floatDelay} onChange={set('floatDelay', true)} className="ltr" />
+              </label>
+              <label className="field">
+                <span>بسته شدن خودکار (ثانیه، ۰ = دستی)</span>
+                <input type="number" min="0" max="300" value={b.floatDuration} onChange={set('floatDuration', true)} className="ltr" />
+              </label>
+            </div>
+            <label className="field">
+              <span>تکرار</span>
+              <select value={b.floatFreq} onChange={set('floatFreq')}>
+                <option value="session">یک بار در هر بازدید</option>
+                <option value="always">هر بار باز شدن صفحه</option>
+              </select>
+            </label>
+          </>
+        )}
+        {b.placement === 'top' && b.size === 'hero' && <p className="field__hint">چند بنر «بزرگ» بالای صفحه با هم یک اسلایدر می‌شوند و هر ۵ ثانیه ورق می‌خورند.</p>}
+      </fieldset>
+
+      <fieldset className="box" data-stagger>
+        <legend>متن روی بنر (اختیاری)</legend>
+        <div className="row2">
+          <label className="field">
+            <span>تیتر</span>
+            <input value={b.title} onChange={set('title')} placeholder="حراج پاییزه" />
+          </label>
+          <label className="field">
+            <span>زیرتیتر</span>
+            <input value={b.subtitle} onChange={set('subtitle')} placeholder="تا ٪۳۰ تخفیف" />
+          </label>
+        </div>
+        <div className="row2">
+          <label className="field">
+            <span>متن دکمه</span>
+            <input value={b.cta} onChange={set('cta')} placeholder="مشاهده" />
+          </label>
+          <label className="field">
+            <span>برچسب کوچک</span>
+            <input value={b.badge} onChange={set('badge')} placeholder="فقط این هفته" />
+          </label>
+        </div>
+        <div className="row2">
+          <label className="field">
+            <span>رنگ متن</span>
+            <select value={b.tone} onChange={set('tone')}>
+              <option value="dark">تیره (روی زمینهٔ روشن)</option>
+              <option value="light">سفید (روی تصویر/زمینهٔ تیره)</option>
+            </select>
+          </label>
+          <label className="colorpick" style={{ alignSelf: 'end', marginBottom: 14 }}>
+            <input type="color" value={b.bg || '#fde8ef'} onChange={set('bg')} />
+            <span>رنگ زمینه</span>
+          </label>
+        </div>
         <label className="field">
-          <span>تیتر</span>
-          <input value={b.title} onChange={set('title')} placeholder="حراج پاییزه" />
+          <span>متن جایگزین تصویر (برای نابینایان)</span>
+          <input value={b.alt} onChange={set('alt')} placeholder="مثلاً ظرف غذای گربه با ٪۲۰ تخفیف" />
         </label>
-        <label className="field">
-          <span>زیرتیتر</span>
-          <input value={b.subtitle} onChange={set('subtitle')} placeholder="تا ٪۳۰ تخفیف" />
-        </label>
-      </div>
-      <div className="row2" data-stagger>
-        <label className="field">
-          <span>متن دکمه (اختیاری)</span>
-          <input value={b.cta} onChange={set('cta')} placeholder="مشاهده" />
-        </label>
-        <label className="colorpick" style={{ alignSelf: 'end', marginBottom: 14 }}>
-          <input type="color" value={b.bg || '#fde8ef'} onChange={set('bg')} />
-          <span>رنگ زمینه (بدون تصویر)</span>
-        </label>
-      </div>
+      </fieldset>
+
       <div data-stagger>
+        <label className="field">
+          <span>انیمیشن ورود</span>
+          <select value={b.anim} onChange={set('anim')}>
+            {Object.entries(ANIMS).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+        </label>
         <LinkField value={b.link} onChange={(link) => setB({ ...b, link })} catalog={catalog} />
         <Schedule value={b} onChange={setB} />
         <Switch label="فعال" checked={b.active !== false} onChange={(v) => setB({ ...b, active: v })} />
@@ -343,7 +517,10 @@ function BannerEditor({ item, catalog, toast, onClose, onSave, onDelete }) {
 export function AdminBanners({ catalog, toast }) {
   return (
     <>
-      <p className="muted">بنرها بالای صفحهٔ اول به‌صورت اسلایدر نمایش داده می‌شوند و هر ۵ ثانیه خودکار ورق می‌خورند. بهترین نسبت تصویر ۲ به ۱ است.</p>
+      <p className="muted">
+        هر بنر اندازه و جای خودش را دارد: اسلایدر بزرگ بالای صفحه، نوار کم‌ارتفاع، هم‌اندازهٔ کارت محصول یا دو خانه بین محصولات، تمام‌صفحه، یا شناور با تایمر
+        بالای نوار پایین. می‌توانید فقط در صفحهٔ اول، همه‌جا یا فقط در دسته‌های خاص نمایشش دهید.
+      </p>
       <ListManager
         items={catalog.banners}
         listKey="banners"
@@ -355,8 +532,8 @@ export function AdminBanners({ catalog, toast }) {
         emptyText="برای کمپین‌ها و معرفی دسته‌ها بنر بسازید."
         render={(b) => (
           <>
-            <b>{b.title || 'بنر بدون تیتر'}</b>
-            <span>{b.subtitle || b.link || '—'}</span>
+            <b>{b.title || b.alt || 'بنر بدون تیتر'}</b>
+            <span>{bannerWhere(b, catalog)}</span>
           </>
         )}
       />

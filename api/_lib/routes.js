@@ -2,7 +2,9 @@
    اصل امنیتی: مرورگر فقط «چه می‌خواهم» را می‌فرستد؛ قیمت، تخفیف، موجودی
    و دسترسی همه این‌جا دوباره حساب می‌شوند. */
 
+import crypto from 'node:crypto'
 import { kv, NoDatabase, onVercel } from './kv.js'
+import * as push from './push.js'
 import {
   burnTime,
   hashPassword,
@@ -34,6 +36,7 @@ const K = {
   images: 'petnode:images',
   admins: 'petnode:admins',
   adminByName: 'petnode:adminByName',
+  adminByPhone: 'petnode:adminByPhone',
   users: 'petnode:users',
   userByPhone: 'petnode:userByPhone',
   orders: 'petnode:orders',
@@ -41,8 +44,10 @@ const K = {
   notifs: 'petnode:notifs',
 }
 
-const ADMIN_TTL = 12 * 3600
-const USER_TTL = 30 * 24 * 3600
+/* نشست‌ها طولانی و «لغزان»اند: هر بار باز شدن اپ توکن تازه می‌گیرد، پس کاربر فعال
+   هیچ‌وقت خودبه‌خود بیرون نمی‌افتد. ابطال فوری همچنان با tv (تغییر رمز/نقش/مسدودی) است. */
+const ADMIN_TTL = 30 * 24 * 3600
+const USER_TTL = 180 * 24 * 3600
 
 export class HttpError extends Error {
   constructor(status, message, extra) {
@@ -84,7 +89,42 @@ const normalizeCatalog = (doc) => ({
   pages: { ...DEFAULT_PAGES, ...doc.pages },
   banners: arr(doc.banners),
   popups: arr(doc.popups),
+  purgeAt: Number(doc.purgeAt) || 0,
 })
+
+/* تصویرهای data-URL داخل سند (محصول، بنر، پاپ‌آپ، لوگو، …) به هش تصویرها
+   منتقل و با /api/img/<hash> جایگزین می‌شوند. شناسه از محتوا ساخته می‌شود، پس
+   تصویر تکراری دوباره ذخیره نمی‌شود.
+   چرا: سند با ۴۲ تصویر داخلی به ۱٫۹ مگابایت رسیده بود و سقف ۹۵۰ کیلوبایتی PUT
+   هر ذخیره‌ای (از جمله بنر و پاپ‌آپ) را رد می‌کرد؛ مشتری‌ها هم نسخهٔ سرور را
+   می‌گرفتند و تغییرها «یک لحظه دیده و بعد حذف» می‌شدند. */
+const DATA_IMG = /^data:image\/(webp|png|jpeg|gif);base64,[A-Za-z0-9+/=]+$/
+
+function extractImages(value, found) {
+  if (typeof value === 'string') {
+    if (value.length > 1_400_000 || !value.startsWith('data:image/') || !DATA_IMG.test(value)) return value
+    const id = 'h' + crypto.createHash('sha256').update(value).digest('hex').slice(0, 24)
+    found.set(id, value)
+    return `/api/img/${id}`
+  }
+  if (Array.isArray(value)) return value.map((v) => extractImages(v, found))
+  if (value && typeof value === 'object') {
+    const out = {}
+    for (const [k, v] of Object.entries(value)) out[k] = extractImages(v, found)
+    return out
+  }
+  return value
+}
+
+/** { doc, changed } — تصویرهای داخلی ذخیره و از سند بیرون کشیده می‌شوند */
+async function externalizeImages(doc) {
+  if (!JSON.stringify(doc).includes('"data:image/')) return { doc, changed: false }
+  const found = new Map()
+  const out = extractImages(doc, found)
+  const list = [...found]
+  for (let i = 0; i < list.length; i += 8) await Promise.all(list.slice(i, i + 8).map(([id, data]) => kv.hsetnx(K.images, id, data)))
+  return { doc: out, changed: found.size > 0 }
+}
 
 async function readCatalog() {
   let doc = await kv.get(K.catalog)
@@ -97,6 +137,14 @@ async function readCatalog() {
     const { orders, ...rest } = doc
     const { adminPassword, ...settings } = rest.settings || {}
     doc = { ...rest, settings }
+    await kv.set(K.catalog, doc)
+  }
+
+  // مهاجرت یک‌باره: سند چاق‌شده با تصویر داخلی سبک می‌شود و rev بالا می‌رود
+  // تا همهٔ دستگاه‌ها (از جمله پنل مدیر) نسخهٔ سبک را بگیرند.
+  const ext = await externalizeImages(doc)
+  if (ext.changed) {
+    doc = { ...ext.doc, rev: Number(doc.rev || 0) + 1, updatedAt: Date.now() }
     await kv.set(K.catalog, doc)
   }
   return normalizeCatalog(doc)
@@ -123,7 +171,7 @@ async function putCatalog(ctx) {
   if (Number(cur.rev) >= Number(b.rev)) fail(409, 'نسخهٔ جدیدتری روی سرور هست', { rev: cur.rev })
 
   const { adminPassword, ...settings } = b.settings || {}
-  const next = {
+  const draft = {
     rev: Number(b.rev),
     updatedAt: Date.now(),
     // فیلدهایی که نقش اجازهٔ تغییرشان را ندارد از نسخهٔ سرور می‌آیند
@@ -133,11 +181,27 @@ async function putCatalog(ctx) {
     banners: canContent ? arr(b.banners) : cur.banners,
     popups: canContent ? arr(b.popups) : cur.popups,
     pages: canContent && b.pages ? b.pages : cur.pages,
+    // فقط مسیر purge این را عوض می‌کند، نه نسخهٔ مرورگر مدیر
+    purgeAt: cur.purgeAt || 0,
   }
+  const { doc: next, changed } = await externalizeImages(draft)
   // سقف درخواست Upstash رایگان ۱ مگابایت است
-  if (JSON.stringify(next).length > 950_000) fail(413, 'حجم کاتالوگ زیاد شده؛ تصاویر قدیمی را دوباره آپلود کنید')
+  if (JSON.stringify(next).length > 950_000) fail(413, 'حجم کاتالوگ زیاد شده؛ تعداد محصولات یا متن‌ها را کم کنید')
   await kv.set(K.catalog, next)
-  return { ok: true, rev: next.rev }
+  // اگر سرور سند را عوض کرد (تصویرها بیرون کشیده شدند) نسخهٔ نهایی را برمی‌گرداند
+  return changed ? { ok: true, rev: next.rev, doc: next } : { ok: true, rev: next.rev }
+}
+
+/* «پاک‌کردن کش همهٔ کاربران»: هر دستگاهی که purgeAt تازه را ببیند، کش سرویس‌ورکر
+   و نسخهٔ محلی کاتالوگ را دور می‌ریزد و با آخرین نسخهٔ سایت دوباره باز می‌شود. */
+async function purgeClients(ctx) {
+  const a = needAdmin(ctx)
+  if (!can(a.role, 'content') && !can(a.role, 'catalog')) fail(403, 'دسترسی ندارید')
+  const cur = await readCatalog()
+  const now = Date.now()
+  const next = { ...cur, purgeAt: now, rev: Number(cur.rev) + 1, updatedAt: now }
+  await kv.set(K.catalog, next)
+  return { ok: true, purgeAt: now, rev: next.rev }
 }
 
 /* تصویرها جدا از سند کاتالوگ نگه داشته می‌شوند تا pull پنج‌ثانیه‌ای سبک بماند.
@@ -218,8 +282,67 @@ async function checkPassword(key, rec, pw) {
   return next
 }
 
-const adminSession = (a) => ({ token: signToken({ k: 'a', id: a.id, tv: a.tv || 0 }, ADMIN_TTL), admin: pub(a) })
-const userSession = (u) => ({ token: signToken({ k: 'u', id: u.id, tv: u.tv || 0 }, USER_TTL), user: pub(u) })
+/* پشتیبان نشست در کوکی HttpOnly.
+   توکن اصلی در localStorage است، ولی سافاری/iOS و «پاک‌سازی داده» مرورگر آن را
+   پاک می‌کنند و کاربر بیرون می‌افتد. کوکی سمت سرور از این محدودیت‌ها مستثناست؛
+   اپ در شروع با auth/restore نشست را از آن بازمی‌سازد. کوکی فقط برای /api/auth
+   فرستاده می‌شود و هیچ مسیر تغییردهنده‌ای با آن احراز نمی‌شود (پس CSRF ندارد). */
+const COOKIE = { u: 'pn_u', a: 'pn_a' }
+
+function parseCookies(req) {
+  const out = {}
+  String(req?.headers?.cookie || '')
+    .split(';')
+    .forEach((p) => {
+      const i = p.indexOf('=')
+      if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim())
+    })
+  return out
+}
+
+function setCookie(ctx, name, value, maxAge) {
+  if (!ctx?.cookies) return
+  const h = ctx.req?.headers || {}
+  const secure = onVercel || h['x-forwarded-proto'] === 'https'
+  ctx.cookies.push(`${name}=${encodeURIComponent(value)}; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`)
+}
+
+const adminSession = (a, ctx) => {
+  const token = signToken({ k: 'a', id: a.id, tv: a.tv || 0 }, ADMIN_TTL)
+  setCookie(ctx, COOKIE.a, token, ADMIN_TTL)
+  return { token, admin: pub(a) }
+}
+const userSession = (u, ctx) => {
+  const token = signToken({ k: 'u', id: u.id, tv: u.tv || 0 }, USER_TTL)
+  setCookie(ctx, COOKIE.u, token, USER_TTL)
+  return { token, user: pub(u) }
+}
+
+/** بازسازی نشست‌ها از کوکی — وقتی حافظهٔ محلی مرورگر پاک شده باشد */
+async function restore(ctx) {
+  const c = parseCookies(ctx.req)
+  const out = {}
+  const tu = verifyToken(c[COOKIE.u])
+  if (tu?.k === 'u') {
+    const u = await kv.hget(K.users, tu.id)
+    if (u && !u.blocked && (u.tv || 0) === tu.tv) out.user = userSession(u, ctx)
+  }
+  if (!out.user && c[COOKIE.u]) setCookie(ctx, COOKIE.u, '', 0)
+  const ta = verifyToken(c[COOKIE.a])
+  if (ta?.k === 'a') {
+    const a = await kv.hget(K.admins, ta.id)
+    if (a && a.active !== false && (a.tv || 0) === ta.tv) out.admin = adminSession(a, ctx)
+  }
+  if (!out.admin && c[COOKIE.a]) setCookie(ctx, COOKIE.a, '', 0)
+  return out
+}
+
+function logout(ctx) {
+  const kind = ctx.body?.kind
+  if (kind !== 'admin') setCookie(ctx, COOKIE.u, '', 0)
+  if (kind !== 'user') setCookie(ctx, COOKIE.a, '', 0)
+  return { ok: true }
+}
 
 /* ================================================================ ادمین‌ها */
 
@@ -227,16 +350,30 @@ async function adminStatus() {
   return { needsSetup: (await kv.hlen(K.admins)) === 0, keyRequired: onVercel }
 }
 
+/** شمارهٔ موبایل اختیاری مدیر — با آن از همان فرم ورود اپ هم وارد می‌شود */
+function adminPhone(raw) {
+  if (raw == null || String(raw).trim() === '') return ''
+  const phone = normalizePhone(raw)
+  if (!phoneValid(phone)) fail(400, 'شماره موبایل مدیر معتبر نیست (مثل ۰۹۱۲۱۲۳۴۵۶۷)')
+  return phone
+}
+
 async function makeAdmin(b) {
   const username = str(b.username, 32).toLowerCase()
   if (!/^[a-z0-9_.-]{3,32}$/.test(username)) fail(400, 'نام کاربری: ۳ تا ۳۲ نویسهٔ انگلیسی، عدد یا . _ -')
   const password = strongEnough(b.password, true)
+  const phone = adminPhone(b.phone)
   const role = ROLES[b.role] ? b.role : 'editor'
   const id = newId('a')
   if (!(await kv.hsetnx(K.adminByName, username, id))) fail(409, 'این نام کاربری قبلاً استفاده شده')
+  if (phone && !(await kv.hsetnx(K.adminByPhone, phone, id))) {
+    await kv.hdel(K.adminByName, username)
+    fail(409, 'این شماره برای مدیر دیگری ثبت شده است')
+  }
   const admin = {
     id,
     username,
+    phone,
     name: str(b.name, 60) || username,
     role,
     active: true,
@@ -256,31 +393,39 @@ async function adminSetup(ctx) {
     if (!process.env.ADMIN_KEY) fail(501, 'متغیر ADMIN_KEY را در تنظیمات ورسل بگذارید')
     if (!safeEqual(ctx.body?.setupKey || '', process.env.ADMIN_KEY)) fail(401, 'کلید راه‌اندازی اشتباه است')
   }
-  return adminSession(await makeAdmin({ ...ctx.body, role: 'owner' }))
+  return adminSession(await makeAdmin({ ...ctx.body, role: 'owner' }), ctx)
+}
+
+/** مدیر با نام کاربری یا شمارهٔ موبایل */
+async function findAdmin(ident) {
+  const raw = str(ident, 64)
+  const phone = normalizePhone(raw)
+  let id = phoneValid(phone) ? await kv.hget(K.adminByPhone, phone) : null
+  if (!id && raw) id = await kv.hget(K.adminByName, raw.toLowerCase())
+  return id ? kv.hget(K.admins, id) : null
 }
 
 async function adminLogin(ctx) {
-  const username = str(ctx.body?.username, 32).toLowerCase()
   const pw = String(ctx.body?.password || '')
-  const id = username && (await kv.hget(K.adminByName, username))
-  const a = id && (await kv.hget(K.admins, id))
+  const a = await findAdmin(ctx.body?.username)
   if (!a) {
     await burnTime(pw)
     fail(401, 'اطلاعات ورود اشتباه است')
   }
   const next = await checkPassword(K.admins, a, pw)
   if (next.active === false) fail(403, 'این حساب مدیر غیرفعال شده است')
-  return adminSession(next)
+  return adminSession(next, ctx)
 }
 
-const adminMe = (ctx) => ({ admin: pub(needAdmin(ctx)) })
+// با هر بار باز شدن پنل توکن تازه می‌شود (نشست لغزان)
+const adminMe = (ctx) => adminSession(needAdmin(ctx), ctx)
 
 async function adminPassword(ctx) {
   const a = needAdmin(ctx)
   if (!(await verifyPassword(ctx.body?.current || '', a.hash))) fail(401, 'رمز فعلی اشتباه است')
   const next = { ...a, hash: await hashPassword(strongEnough(ctx.body?.next, true)), tv: (a.tv || 0) + 1 }
   await kv.hset(K.admins, a.id, next)
-  return adminSession(next)
+  return adminSession(next, ctx)
 }
 
 async function listAdmins(ctx) {
@@ -306,6 +451,14 @@ async function updateAdmin(ctx) {
   let revoke = false
 
   if (b.name !== undefined) next.name = str(b.name, 60) || a.username
+  if (b.phone !== undefined) {
+    const phone = adminPhone(b.phone)
+    if (phone !== (a.phone || '')) {
+      if (phone && !(await kv.hsetnx(K.adminByPhone, phone, a.id))) fail(409, 'این شماره برای مدیر دیگری ثبت شده است')
+      if (a.phone) await kv.hdel(K.adminByPhone, a.phone)
+      next.phone = phone
+    }
+  }
   if (b.role !== undefined && b.role !== a.role) {
     if (!ROLES[b.role]) fail(400, 'نقش نامعتبر است')
     next.role = b.role
@@ -339,6 +492,7 @@ async function deleteAdmin(ctx) {
     fail(400, 'حداقل یک مالک فعال باید بماند')
   await kv.hdel(K.admins, a.id)
   await kv.hdel(K.adminByName, a.username)
+  if (a.phone) await kv.hdel(K.adminByPhone, a.phone)
   return { ok: true }
 }
 
@@ -384,24 +538,66 @@ async function register(ctx) {
   }
   await kv.hset(K.users, id, user)
   await notify({ audience: 'admins', type: 'info', title: 'مشتری تازه ثبت‌نام کرد', body: `${firstName} ${lastName} — ${phone}` })
-  return userSession(user)
+  return userSession(user, ctx)
 }
 
+const locked = (rec) => rec.lockUntil && rec.lockUntil > Date.now()
+
+/* ورود یکپارچهٔ فرم «حساب من»: شماره موبایل یا نام کاربری + رمز.
+   - نام کاربری (غیر شماره) → فقط مدیر
+   - شماره‌ای که مدیر است → اگر رمز مدیر درست بود نشست مدیر هم برمی‌گردد
+   - شماره‌ای که هم مدیر است هم مشتری → هر کدام رمزش درست بود وارد می‌شود
+   خروجی: { token, user }  و/یا  { adminSession: { token, admin } } */
 async function userLogin(ctx) {
-  const phone = normalizePhone(ctx.body?.phone)
+  const raw = str(ctx.body?.phone ?? ctx.body?.id, 64)
   const pw = String(ctx.body?.password || '')
-  const id = phoneValid(phone) && (await kv.hget(K.userByPhone, phone))
-  const u = id && (await kv.hget(K.users, id))
-  if (!u) {
+  const phone = normalizePhone(raw)
+
+  if (!phoneValid(phone)) {
+    const a = raw && (await findAdmin(raw))
+    if (!a) {
+      await burnTime(pw)
+      fail(401, 'شماره یا رمز عبور اشتباه است')
+    }
+    const next = await checkPassword(K.admins, a, pw)
+    if (next.active === false) fail(403, 'این حساب مدیر غیرفعال شده است')
+    return { adminSession: adminSession(next, ctx) }
+  }
+
+  const [uid, aid] = await Promise.all([kv.hget(K.userByPhone, phone), kv.hget(K.adminByPhone, phone)])
+  const [u, a] = await Promise.all([uid ? kv.hget(K.users, uid) : null, aid ? kv.hget(K.admins, aid) : null])
+  if (!u && !a) {
     await burnTime(pw)
     fail(401, 'شماره یا رمز عبور اشتباه است')
   }
-  const next = await checkPassword(K.users, u, pw)
-  if (next.blocked) fail(403, 'حساب شما مسدود شده است؛ با فروشگاه تماس بگیرید')
-  return userSession(next)
+
+  let admin = null
+  if (a && u) {
+    // رمز اشتباهِ مشتری نباید حساب مدیر را قفل کند؛ فقط بررسی بی‌صدا
+    if (a.active !== false && !locked(a) && (await verifyPassword(pw, a.hash))) {
+      const next = { ...a, fails: 0, lockUntil: 0, lastLoginAt: Date.now() }
+      await kv.hset(K.admins, a.id, next)
+      admin = adminSession(next, ctx)
+    }
+  } else if (a) {
+    const next = await checkPassword(K.admins, a, pw)
+    if (next.active === false) fail(403, 'این حساب مدیر غیرفعال شده است')
+    return { adminSession: adminSession(next, ctx) }
+  }
+
+  let user = null
+  if (admin) {
+    if (!u.blocked && !locked(u) && (await verifyPassword(pw, u.hash))) user = userSession({ ...u, lastLoginAt: Date.now() }, ctx)
+  } else {
+    const next = await checkPassword(K.users, u, pw)
+    if (next.blocked) fail(403, 'حساب شما مسدود شده است؛ با فروشگاه تماس بگیرید')
+    user = userSession(next, ctx)
+  }
+  return { ...(user || {}), ...(admin ? { adminSession: admin } : {}) }
 }
 
-const me = (ctx) => ({ user: pub(needUser(ctx)) })
+// با هر بار باز شدن اپ توکن تازه می‌شود (نشست لغزان)
+const me = (ctx) => userSession(needUser(ctx), ctx)
 
 async function updateMe(ctx) {
   const u = needUser(ctx)
@@ -426,7 +622,7 @@ async function mePassword(ctx) {
   if (!(await verifyPassword(ctx.body?.current || '', u.hash))) fail(401, 'رمز فعلی اشتباه است')
   const next = { ...u, hash: await hashPassword(strongEnough(ctx.body?.next, false)), tv: (u.tv || 0) + 1 }
   await kv.hset(K.users, u.id, next)
-  return userSession(next)
+  return userSession(next, ctx)
 }
 
 async function listUsers(ctx) {
@@ -690,7 +886,10 @@ async function checkCoupon(ctx) {
 // audience: all | users | admins | user:<id> | admin:<id>
 const TYPES = ['news', 'promo', 'alert', 'info', 'order']
 
-async function notify(n) {
+/* هر اعلان هم در مرکز اعلان ذخیره می‌شود و هم (مگر push:false) به‌صورت Web Push
+   به دستگاه‌های گیرنده می‌رود — حتی اگر اپ یا مرورگر بسته باشد.
+   خطای Push هرگز جلوی ثبت سفارش یا اعلان را نمی‌گیرد. */
+async function notify(n, { push: doPush = true, devices } = {}) {
   const item = {
     id: newId('n'),
     createdAt: Date.now(),
@@ -703,6 +902,14 @@ async function notify(n) {
     until: Number(n.until) || null,
   }
   await kv.hset(K.notifs, item.id, item)
+  if (doPush) {
+    try {
+      item.pushed = await push.pushTo(item, { devices })
+      if (item.pushed.targets) await kv.hset(K.notifs, item.id, item)
+    } catch (e) {
+      console.warn('push', e?.message)
+    }
+  }
   return item
 }
 
@@ -733,7 +940,7 @@ async function createNotif(ctx) {
   const b = ctx.body || {}
   if (!str(b.title)) fail(400, 'عنوان اعلان را بنویسید')
   const audience = ['all', 'users', 'admins'].includes(b.audience) || /^user:[\w]+$/.test(b.audience || '') ? b.audience : 'all'
-  const item = await notify({ ...b, audience })
+  const item = await notify({ ...b, audience }, { push: b.push !== false, devices: b.devices })
 
   // ponytail: هرس ساده — بیش از ۴۰۰ اعلان، قدیمی‌ترها پاک می‌شوند
   const all = await kv.hvals(K.notifs)
@@ -756,13 +963,43 @@ async function seenNotifs(ctx) {
   return { seen: now }
 }
 
+/* ================================================================ Web Push */
+
+const pushKey = async (ctx) => ({ key: (await push.vapid(push.originOf(ctx.req))).publicKey })
+
+async function pushSubscribe(ctx) {
+  // کلید را پیش از اولین اشتراک با آدرس واقعی سایت می‌سازد (برای subject اپل)
+  await push.vapid(push.originOf(ctx.req))
+  const r = await push.subscribe(ctx)
+  if (r.error) fail(400, r.error)
+  return r
+}
+
+async function pushUnsubscribe(ctx) {
+  await push.unsubscribe(ctx.body?.endpoint)
+  return { ok: true }
+}
+
+async function pushStats(ctx) {
+  needAdmin(ctx, 'notify')
+  return push.stats()
+}
+
 /* ================================================================ مسیریاب */
 
 const ROUTES = [
   ['GET', 'catalog', getCatalog],
   ['PUT', 'catalog', putCatalog],
+  ['POST', 'system/purge', purgeClients],
   ['POST', 'images', postImage],
   ['GET', 'img/:id', getImage],
+
+  ['POST', 'auth/restore', restore],
+  ['POST', 'auth/logout', logout],
+  ['GET', 'push/key', pushKey],
+  ['POST', 'push/subscribe', pushSubscribe],
+  ['POST', 'push/unsubscribe', pushUnsubscribe],
+  ['GET', 'push/stats', pushStats],
 
   ['GET', 'auth/admin/status', adminStatus],
   ['POST', 'auth/admin/setup', adminSetup],
@@ -826,10 +1063,11 @@ async function readBody(req) {
   return text ? JSON.parse(text) : null
 }
 
-const send = (res, status, data) => {
+const send = (res, status, data, cookies) => {
   res.statusCode = status
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
   res.setHeader('Cache-Control', 'no-store')
+  if (cookies?.length) res.setHeader('Set-Cookie', cookies)
   res.end(JSON.stringify(data))
 }
 
@@ -848,9 +1086,9 @@ export async function handle(req, res) {
       if (e instanceof HttpError) throw e
       fail(400, 'بدنهٔ درخواست JSON معتبر نیست')
     }
-    const ctx = { req, body, params: route.params, query: Object.fromEntries(url.searchParams), ...(await who(req)) }
+    const ctx = { req, body, params: route.params, query: Object.fromEntries(url.searchParams), cookies: [], ...(await who(req)) }
     const out = await route.fn(ctx, res)
-    if (out !== RAW) send(res, 200, out)
+    if (out !== RAW) send(res, 200, out, ctx.cookies)
   } catch (e) {
     if (e instanceof HttpError) return send(res, e.status, { error: e.message, ...e.extra })
     if (e instanceof NoDatabase) return send(res, 501, { error: e.message })

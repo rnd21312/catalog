@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 import gsap from 'gsap'
 import { toFa } from '../lib/format.js'
 import { discountPercent, isAvailable, stockOf } from '../lib/shared.js'
 import { Empty, Icon, Img, PriceTag, SkeletonGrid, useReveal } from './ui.jsx'
 import Showcase from './Showcase.jsx'
+import { BannerSlot, BannerView, liveBanners, withBanners } from './Banners.jsx'
 import { go } from '../lib/nav.js'
 
 function Card({ product, settings, inCart, onOpen, onAdd }) {
@@ -79,17 +80,22 @@ export default function Catalog({ list, all, catalog, cat, categories, q, loadin
     return () => ctx.revert()
   }, [cat, loading])
 
-  // سکشن‌ها هنگام اسکرول بالا می‌آیند
-  useReveal([cat, loading, list.length])
-
   const catLabel = categories.find((c) => c.id === cat)?.label
   const home = cat === 'all' && !q
 
+  /* بنرهای این صفحه (بسته به دسته و زمان‌بندی) و جایشان بین محصولات */
+  const banners = useMemo(() => liveBanners(catalog.banners, cat, q), [catalog.banners, cat, q])
+  const items = useMemo(() => withBanners(list, banners.filter((b) => b.placement === 'grid')), [list, banners])
+  const ctx = { products: all, onOpen, onCat }
+
+  // سکشن‌ها و بنرها هنگام اسکرول بالا می‌آیند
+  useReveal([cat, loading, list.length, banners.length])
+
   return (
     <>
-      {home && !loading && (
-        <Showcase catalog={catalog} products={all} cart={cart} onOpen={onOpen} onCat={onCat} />
-      )}
+      {!loading && <BannerSlot place="top" banners={banners} ctx={ctx} />}
+      {home && !loading && <Showcase catalog={catalog} products={all} cart={cart} onOpen={onOpen} />}
+      {!loading && <BannerSlot place="afterRails" banners={banners} ctx={ctx} />}
 
       <div className="pagehead" data-reveal>
         <div>
@@ -109,18 +115,24 @@ export default function Catalog({ list, all, catalog, cat, categories, q, loadin
         <Empty icon="search" title="چیزی پیدا نشد" text="عبارت دیگری را امتحان کنید یا دسته‌بندی را عوض کنید." />
       ) : (
         <div className="grid" ref={gridRef}>
-          {list.map((p) => (
-            <Card
-              key={p.id}
-              product={p}
-              settings={settings}
-              inCart={Boolean(cart[p.id])}
-              onOpen={onOpen}
-              onAdd={onAdd}
-            />
-          ))}
+          {items.map((x) =>
+            x.b ? (
+              <BannerView key={x.key} b={x.b} ctx={ctx} className="bn--ingrid" />
+            ) : (
+              <Card
+                key={x.p.id}
+                product={x.p}
+                settings={settings}
+                inCart={Boolean(cart[x.p.id])}
+                onOpen={onOpen}
+                onAdd={onAdd}
+              />
+            ),
+          )}
         </div>
       )}
+
+      {!loading && <BannerSlot place="bottom" banners={banners} ctx={ctx} />}
 
       <p className="note" data-reveal>
         {settings.note}

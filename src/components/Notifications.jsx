@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api.js'
 import { go } from '../lib/nav.js'
+import { enablePush, needsInstallForPush, notifPermission, pushActive, pushSupported } from '../lib/pwa.js'
 import { Empty, Icon, Img } from './ui.jsx'
 
 /* مرکز اعلان‌ها — مشترک بین مهمان، مشتری و مدیر.
-   اعلان‌ها هر دقیقه (وقتی صفحه دیده می‌شود) خوانده می‌شوند. اگر کاربر اجازه داده باشد،
-   اعلانِ تازه به‌صورت اعلان سیستم‌عامل هم نشان داده می‌شود.
-   ponytail: Web Push واقعی (اعلان وقتی اپ بسته است) کلید VAPID و سرویس ارسال می‌خواهد؛
-   این نسخه فقط وقتی اپ/تب باز است اعلان سیستمی می‌دهد. */
+   لحظه‌ای: سرور هر اعلان را با Web Push به همهٔ دستگاه‌های گیرنده (گوشی، تبلت، کامپیوتر)
+   می‌فرستد، حتی وقتی اپ یا مرورگر بسته است. اگر اپ باز باشد، سرویس‌ورکر خبر می‌دهد و
+   فهرست همان لحظه تازه می‌شود. پشتیبان: هر ۲۰ ثانیه (وقتی صفحه دیده می‌شود) خوانده می‌شود. */
 
 const GUEST_SEEN = 'petnode.notifSeen'
 
@@ -23,7 +23,8 @@ export const fmtWhen = (ts) =>
   new Intl.DateTimeFormat('fa-IR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(ts))
 
 function systemNotify(n) {
-  if (!('Notification' in window) || Notification.permission !== 'granted') return
+  // اگر Push روی این دستگاه فعال است، سرویس‌ورکر خودش اعلان را نشان داده — تکراری نشود
+  if (!('Notification' in window) || Notification.permission !== 'granted' || pushActive()) return
   const opts = { body: n.body, icon: '/icon-192.png', badge: '/icon-192.png', tag: n.id, dir: 'rtl', lang: 'fa' }
   navigator.serviceWorker?.ready
     .then((r) => r.showNotification(n.title, opts))
@@ -54,12 +55,15 @@ export function useNotifications(mode) {
   useEffect(() => {
     known.current = null
     load()
-    const t = setInterval(load, 60000)
+    const t = setInterval(load, 20000)
     const onVis = () => !document.hidden && load()
+    const onPush = () => load()
     document.addEventListener('visibilitychange', onVis)
+    window.addEventListener('petnode:push', onPush)
     return () => {
       clearInterval(t)
       document.removeEventListener('visibilitychange', onVis)
+      window.removeEventListener('petnode:push', onPush)
     }
   }, [load])
 
@@ -107,27 +111,51 @@ export function NotifList({ items, seen, onLink }) {
   )
 }
 
-export function PushToggle() {
-  const [perm, setPerm] = useState(() => ('Notification' in window ? Notification.permission : 'unsupported'))
-  if (perm === 'unsupported' || perm === 'granted') return null
+/** نوار فعال‌سازی اعلان — تا وقتی Push روی این دستگاه فعال نشده دیده می‌شود */
+export function PushToggle({ onInstall }) {
+  const [perm, setPerm] = useState(notifPermission)
+  const [on, setOn] = useState(pushActive)
+  const [busy, setBusy] = useState(false)
+
+  if (on) return null
+  const ios = needsInstallForPush()
+  if (!ios && !pushSupported()) return null
+
+  const enable = async () => {
+    setBusy(true)
+    const r = await enablePush()
+    setBusy(false)
+    setPerm(notifPermission())
+    setOn(r.ok)
+  }
+
   return (
-    <div className="bulkbar" style={{ marginBottom: 12 }}>
+    <div className="bulkbar pushbar" style={{ marginBottom: 12 }}>
+      <Icon name="bell" size={18} />
       <p>
-        {perm === 'denied'
-          ? 'اعلان مرورگر برای این سایت مسدود است؛ از تنظیمات مرورگر فعالش کنید.'
-          : 'اعلان‌های تازه را به‌صورت اعلان گوشی/مرورگر هم دریافت کنید.'}
+        {ios
+          ? 'روی آیفون، اعلان فقط وقتی می‌رسد که اپ را به صفحهٔ اصلی اضافه کرده باشید.'
+          : perm === 'denied'
+            ? 'اعلان برای این سایت مسدود است؛ از تنظیمات مرورگر (آیکون قفل کنار آدرس) اجازه را روشن کنید.'
+            : 'وضعیت سفارش و تخفیف‌ها را همان لحظه روی گوشی و کامپیوتر بگیرید — حتی وقتی اپ بسته است.'}
       </p>
-      {perm === 'default' && (
-        <button className="btn btn--dark btn--sm" onClick={() => Notification.requestPermission().then(setPerm)}>
-          فعال‌سازی
-        </button>
-      )}
+      {ios
+        ? onInstall && (
+            <button className="btn btn--dark btn--sm" onClick={onInstall}>
+              راهنمای نصب
+            </button>
+          )
+        : perm !== 'denied' && (
+            <button className="btn btn--dark btn--sm" onClick={enable} disabled={busy}>
+              {busy ? '…' : 'فعال‌سازی'}
+            </button>
+          )}
     </div>
   )
 }
 
 /** محتوای شیت اعلان‌ها در فروشگاه */
-export function NotifSheet({ state }) {
+export function NotifSheet({ state, onLink, onInstall }) {
   const { items, seen, markSeen } = state
   const [shownSeen] = useState(seen) // تا «تازه»ها در همین بازدید هایلایت بمانند
   useEffect(() => {
@@ -138,13 +166,21 @@ export function NotifSheet({ state }) {
   return (
     <div className="sheet__scroll">
       <div data-stagger>
-        <PushToggle />
+        <PushToggle onInstall={onInstall} />
       </div>
       <div data-stagger>
         <NotifList
           items={items}
           seen={shownSeen}
-          onLink={(l) => (/^https?:\/\//.test(l) ? window.open(l, '_blank', 'noopener') : go(l.startsWith('/') ? l : l.startsWith('order:') ? '/account' : '/'))}
+          onLink={(l) =>
+            /^https?:\/\//.test(l)
+              ? window.open(l, '_blank', 'noopener')
+              : l.startsWith('order:')
+                ? go(`/account?order=${encodeURIComponent(l.slice(6))}`)
+                : l.startsWith('/')
+                  ? go(l)
+                  : onLink?.(l)
+          }
         />
       </div>
     </div>

@@ -1,11 +1,68 @@
 import { useRef, useState } from 'react'
 import { FONTS, PATTERNS } from '../data/seed.js'
-import { actions } from '../lib/store.js'
+import { actions, purgeAllClients } from '../lib/store.js'
 import { download } from '../lib/format.js'
+import { hardRefresh } from '../lib/pwa.js'
 import { can } from '../lib/shared.js'
 import { Accordion, ConfirmButton, Icon, ImagePick, Switch } from './ui.jsx'
 
 const DEFAULT_LOOK = { font: 'vazirmatn', accent: '#e85887', ink: '#251c20', bg: '#fff9fb', pattern: 'paws', cats: true }
+
+/** پاک‌کردن کش مرورگر همهٔ کاربران تا آخرین نسخهٔ سایت به دستشان برسد */
+function CachePanel({ purgeAt, toast }) {
+  const [ask, setAsk] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const when = purgeAt ? new Intl.DateTimeFormat('fa-IR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(purgeAt)) : null
+
+  const purge = async () => {
+    setBusy(true)
+    try {
+      await purgeAllClients()
+      toast('دستور پاک‌کردن کش فرستاده شد؛ هر دستگاه در چند ثانیه نسخهٔ تازه را می‌گیرد')
+      setAsk(false)
+    } catch (e) {
+      toast(e.message)
+    }
+    setBusy(false)
+  }
+
+  return (
+    <div className="panel">
+      <div className="panel__head">
+        <h3 className="display">به‌روزرسانی و کش</h3>
+        {when && <span>آخرین پاک‌سازی: {when}</span>}
+      </div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        نسخهٔ جدید سایت خودکار به کاربران می‌رسد. اگر کسی هنوز نسخهٔ قدیمی (تصویر، قیمت یا ظاهر کهنه) می‌بیند، این دکمه کش مرورگر و اپ نصب‌شدهٔ
+        <b> همهٔ کاربران </b>
+        را پاک می‌کند و صفحه‌شان را با آخرین نسخه دوباره بار می‌کند. سبد خرید و ورود کاربران دست نمی‌خورد.
+      </p>
+      {ask ? (
+        <div className="confirm">
+          <p>کش همهٔ کاربران پاک شود؟ صفحهٔ باز آن‌ها یک بار دوباره بار می‌شود.</p>
+          <div>
+            <button type="button" className="btn btn--danger btn--sm" onClick={purge} disabled={busy}>
+              {busy ? '…' : 'بله، پاک کن'}
+            </button>
+            <button type="button" className="btn btn--light btn--sm" onClick={() => setAsk(false)}>
+              انصراف
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="toolbar" style={{ marginTop: 0 }}>
+          <button className="btn btn--dark btn--sm" onClick={() => setAsk(true)}>
+            <Icon name="refresh" size={15} />
+            پاک‌کردن کش همهٔ کاربران
+          </button>
+          <button className="btn btn--light btn--sm" onClick={hardRefresh}>
+            فقط همین دستگاه
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
 
 export default function AdminSettings({ catalog, toast, admin }) {
   const [s, setS] = useState(catalog.settings)
@@ -27,6 +84,8 @@ export default function AdminSettings({ catalog, toast, admin }) {
 
   return (
     <div className="settings">
+      <CachePanel purgeAt={catalog.purgeAt} toast={toast} />
+
       <div className="panel">
         <div className="panel__head">
           <h3 className="display">هویت فروشگاه</h3>

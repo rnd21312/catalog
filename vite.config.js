@@ -25,7 +25,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['logo.webp', 'icon-180.png', 'products/*.webp'],
+      includeAssets: ['logo.webp', 'icon-180.png', 'badge-96.png', 'products/*.webp'],
       manifest: {
         // id ثابت: اگر روزی start_url عوض شود، مرورگر اپ را همان اپ قبلی می‌شناسد
         id: '/',
@@ -57,6 +57,10 @@ export default defineConfig({
         // چانک‌های سنگین PDF فقط لحظهٔ کلیک لازم‌اند — نصب اپ را چاق نکنند
         globIgnores: ['**/jspdf*', '**/html2canvas*', '**/index.es-*', '**/purify.es-*'],
         cleanupOutdatedCaches: true,
+        // رویدادهای push و کلیک روی اعلان (public/push-sw.js)
+        importScripts: ['/push-sw.js'],
+        skipWaiting: true,
+        clientsClaim: true,
         navigateFallback: 'index.html',
         // /api از سرویس‌ورکر رد می‌شود تا کاتالوگ همیشه تازه خوانده شود
         navigateFallbackDenylist: [/^\/api\//, /^\/qr\./],

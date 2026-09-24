@@ -37,19 +37,29 @@ async function redis(cmd) {
 /* ---------- حالت فایل (فقط dev) ---------- */
 const FILE = path.join(process.cwd(), '.data', 'db.json')
 let mem = null
+let loading = null
+let saving = Promise.resolve()
 
-async function load() {
+/* یک بار خوانده می‌شود: چند درخواست هم‌زمان در شروع هر کدام فایل را جدا می‌خواندند
+   و mem را با نسخهٔ خودشان عوض می‌کردند، پس نوشتن‌های بقیه گم می‌شد. */
+function load() {
   if (mem) return mem
-  try {
-    mem = JSON.parse(await fs.readFile(FILE, 'utf8'))
-  } catch {
-    mem = {}
-  }
-  return mem
+  loading ||= fs
+    .readFile(FILE, 'utf8')
+    .then((t) => JSON.parse(t))
+    .catch(() => ({}))
+    .then((d) => (mem ||= d))
+  return loading
 }
-async function save() {
-  await fs.mkdir(path.dirname(FILE), { recursive: true })
-  await fs.writeFile(FILE, JSON.stringify(mem, null, 1))
+// نوشتن‌ها پشت‌سرهم تا دو writeFile هم‌زمان فایل را نیمه‌کاره نکنند
+function save() {
+  saving = saving
+    .catch(() => {})
+    .then(async () => {
+      await fs.mkdir(path.dirname(FILE), { recursive: true })
+      await fs.writeFile(FILE, JSON.stringify(mem, null, 1))
+    })
+  return saving
 }
 
 function guard() {

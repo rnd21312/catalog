@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { auth, api, useApi, useSession } from '../lib/api.js'
 import { price, toFa } from '../lib/format.js'
-import { ORDER_STATUS } from '../lib/shared.js'
+import { go } from '../lib/nav.js'
+import { ORDER_STATUS, ROLES } from '../lib/shared.js'
 import AddressForm, { addressLine, emptyAddress } from './AddressForm.jsx'
 import { NotifList, PushToggle, fmtWhen } from './Notifications.jsx'
 import { Empty, Icon, Sheet, SkeletonRows } from './ui.jsx'
@@ -25,9 +26,19 @@ function AuthForm({ toast }) {
     e.preventDefault()
     setBusy(true)
     try {
-      if (mode === 'login') await auth.login(f.phone, f.password)
-      else await auth.register(f)
-      toast(mode === 'login' ? 'خوش آمدید' : 'حساب شما ساخته شد')
+      if (mode === 'login') {
+        // مدیر هم از همین فرم وارد می‌شود (شماره یا نام کاربری) — لازم نیست /admin را تایپ کند
+        const r = await auth.login(f.phone, f.password)
+        if (r.admin && !r.user) {
+          toast('به پنل مدیریت خوش آمدید')
+          setBusy(false)
+          return go('/admin')
+        }
+        toast(r.admin ? 'خوش آمدید — پنل مدیریت هم برایتان باز است' : 'خوش آمدید')
+      } else {
+        await auth.register(f)
+        toast('حساب شما ساخته شد')
+      }
     } catch (ex) {
       setErr(ex.message)
     }
@@ -73,12 +84,14 @@ function AuthForm({ toast }) {
       )}
 
       <label className="field">
-        <span>شماره موبایل</span>
+        <span>{mode === 'login' ? 'شماره موبایل (یا نام کاربری مدیر)' : 'شماره موبایل'}</span>
         <input
           value={f.phone}
           onChange={set('phone')}
-          inputMode="tel"
-          autoComplete="tel"
+          inputMode={mode === 'login' ? 'text' : 'tel'}
+          autoComplete={mode === 'login' ? 'username' : 'tel'}
+          autoCapitalize="none"
+          spellCheck={false}
           placeholder="۰۹۱۲۱۲۳۴۵۶۷"
           style={{ direction: 'ltr', textAlign: 'right' }}
           required
@@ -210,9 +223,15 @@ function OrderDetail({ order, settings, onClose, onReorder, onChanged, toast }) 
   )
 }
 
-function Orders({ settings, onReorder, toast }) {
+function Orders({ settings, onReorder, toast, focus }) {
   const { data, loading, error, reload } = useApi('orders', 'user')
-  const [openId, setOpenId] = useState(null)
+  const [openId, setOpenId] = useState(focus || null)
+  // اعلان تغییر وضعیت (Push) → فهرست تازه و همان سفارش باز
+  useEffect(() => {
+    const onPush = () => reload()
+    window.addEventListener('petnode:push', onPush)
+    return () => window.removeEventListener('petnode:push', onPush)
+  }, [reload])
   const orders = data?.items || []
   const current = orders.find((o) => o.id === openId)
 
@@ -458,25 +477,54 @@ const TABS = [
   { id: 'security', label: 'امنیت', icon: 'lock' },
 ]
 
-export default function Account({ catalog, toast, onReorder, notifs }) {
+/** میان‌بر پنل برای مدیری که از فرم اپ وارد شده */
+function AdminShortcut() {
+  const admin = useSession('admin')?.admin
+  if (!admin) return null
+  return (
+    <button className="termslink" style={{ marginBottom: 14 }} onClick={() => go('/admin')}>
+      <Icon name="shield" size={17} />
+      <span>
+        <b>پنل مدیریت</b>
+        <small>
+          {admin.name} · {ROLES[admin.role]?.label}
+        </small>
+      </span>
+      <Icon name="chevron" size={14} style={{ transform: 'scaleX(-1)', opacity: 0.4 }} />
+    </button>
+  )
+}
+
+export default function Account({ catalog, toast, onReorder, notifs, onInstall }) {
   const session = useSession('user')
+  // ?order=… از کلیک روی اعلان سفارش
+  const [focus] = useState(() => new URLSearchParams(location.search).get('order'))
   const [tab, setTab] = useState('orders')
   const [seenAt] = useState(notifs.seen)
 
   // پروفایل روی دستگاه دیگری عوض شده باشد؛ با ورود به صفحه تازه می‌شود
   useEffect(() => {
     auth.refreshUser().catch(() => {})
+    if (focus) history.replaceState(history.state, '', location.pathname)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
     if (tab === 'notifs' && notifs.unread) notifs.markSeen()
   }, [tab, notifs])
 
-  if (!session) return <AuthForm toast={toast} />
+  if (!session)
+    return (
+      <>
+        <AdminShortcut />
+        <AuthForm toast={toast} />
+      </>
+    )
   const { user } = session
 
   return (
     <>
+      <AdminShortcut />
       <div className="hero-card acct">
         <div className="avatar">{user.firstName?.[0] || 'م'}</div>
         <div>
@@ -501,12 +549,12 @@ export default function Account({ catalog, toast, onReorder, notifs }) {
       </div>
 
       <div className="tabbody">
-        {tab === 'orders' && <Orders settings={catalog.settings} onReorder={onReorder} toast={toast} />}
+        {tab === 'orders' && <Orders settings={catalog.settings} onReorder={onReorder} toast={toast} focus={focus} />}
         {tab === 'profile' && <Profile key={user.id} user={user} toast={toast} />}
         {tab === 'addresses' && <Addresses user={user} settings={catalog.settings} toast={toast} />}
         {tab === 'notifs' && (
           <>
-            <PushToggle />
+            <PushToggle onInstall={onInstall} />
             <NotifList items={notifs.items} seen={seenAt} />
           </>
         )}
