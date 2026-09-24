@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api, useApi } from '../lib/api.js'
+import { api, setSession, useApi } from '../lib/api.js'
 import { price, toFa } from '../lib/format.js'
 import { can, fromLocalInput, ROLES, toLocalInput } from '../lib/shared.js'
 import { addressLine } from './AddressForm.jsx'
@@ -23,8 +23,9 @@ async function run(fn, toast, ok) {
 const DEVICE_LABEL = { mobile: 'گوشی', tablet: 'تبلت', desktop: 'کامپیوتر' }
 const blankNotif = { title: '', body: '', type: 'news', audience: 'all', link: '', until: null, push: true, devices: ['mobile', 'tablet', 'desktop'] }
 
-function Composer({ onSent, toast, users, preset, stats }) {
+function Composer({ onSent, toast, users, preset, stats, onCancel }) {
   const [n, setN] = useState({ ...blankNotif, ...preset })
+  const editing = Boolean(preset?.id)
   const [busy, setBusy] = useState(false)
   const set = (k) => (e) => setN({ ...n, [k]: e.target.value })
   const toggleDevice = (d) => setN({ ...n, devices: n.devices.includes(d) ? n.devices.filter((x) => x !== d) : [...n.devices, d] })
@@ -34,12 +35,13 @@ function Composer({ onSent, toast, users, preset, stats }) {
     setBusy(true)
     let res = null
     const ok = await run(async () => {
-      res = await api('notifications', { method: 'POST', body: n, as: 'admin' })
+      res = await api(editing ? `notifications/${n.id}` : 'notifications', { method: editing ? 'PATCH' : 'POST', body: n, as: 'admin' })
     }, toast)
     setBusy(false)
     if (ok) {
       const p = res?.item?.pushed
-      toast(p?.targets ? `اعلان ارسال شد — به ${toFa(p.sent)} دستگاه رسید` : 'اعلان در مرکز اعلان منتشر شد')
+      toast(editing ? 'اعلان برای گیرنده‌ها اصلاح شد' : p?.targets ? `اعلان ارسال شد — به ${toFa(p.sent)} دستگاه رسید` : 'اعلان در مرکز اعلان منتشر شد')
+      window.dispatchEvent(new Event('petnode:notifications'))
       setN({ ...blankNotif })
       onSent()
     }
@@ -48,8 +50,8 @@ function Composer({ onSent, toast, users, preset, stats }) {
   return (
     <form className="panel" onSubmit={send}>
       <div className="panel__head">
-        <h3 className="display">ارسال اعلان تازه</h3>
-        <span>مرکز اعلان سایت + اعلان گوشی/کامپیوتر (حتی وقتی اپ بسته است)</span>
+        <h3 className="display">{editing ? 'ویرایش اعلان ارسال‌شده' : 'ارسال اعلان تازه'}</h3>
+        <span>{editing ? 'اصلاح در مرکز اعلان اعمال می‌شود؛ Push قبلی روی دستگاه قابل پس‌گرفتن نیست. گیرنده ثابت می‌ماند.' : 'مرکز اعلان سایت + اعلان گوشی/کامپیوتر (حتی وقتی اپ بسته است)'}</span>
       </div>
       {stats && (
         <div className="stat stat--mini">
@@ -70,7 +72,7 @@ function Composer({ onSent, toast, users, preset, stats }) {
           <span>نوع</span>
           <select value={n.type} onChange={set('type')}>
             {Object.entries(NOTIF_TYPES)
-              .filter(([k]) => k !== 'order')
+              .filter(([k]) => k !== 'order' || editing)
               .map(([k, v]) => (
                 <option key={k} value={k}>
                   {v.label}
@@ -80,10 +82,11 @@ function Composer({ onSent, toast, users, preset, stats }) {
         </label>
         <label className="field">
           <span>گیرنده</span>
-          <select value={n.audience} onChange={set('audience')}>
+          <select value={n.audience} onChange={set('audience')} disabled={editing}>
             <option value="all">همه (حتی مهمان‌ها)</option>
             <option value="users">همهٔ مشتریان عضو</option>
             <option value="admins">مدیران</option>
+            {editing && /^(user|admin):/.test(n.audience) && !users?.some((u) => `user:${u.id}` === n.audience) && <option value={n.audience}>گیرندهٔ اختصاصی</option>}
             {users?.map((u) => (
               <option key={u.id} value={`user:${u.id}`}>
                 {u.firstName} {u.lastName} — {u.phone}
@@ -94,11 +97,11 @@ function Composer({ onSent, toast, users, preset, stats }) {
       </div>
       <label className="field">
         <span>عنوان</span>
-        <input value={n.title} onChange={set('title')} placeholder="مثلاً ارسال رایگان تا آخر هفته" required />
+        <input value={n.title} onChange={set('title')} placeholder="مثلاً ارسال رایگان تا آخر هفته" maxLength={120} required />
       </label>
       <label className="field">
         <span>متن</span>
-        <textarea value={n.body} onChange={set('body')} style={{ minHeight: 80 }} />
+        <textarea value={n.body} onChange={set('body')} maxLength={1000} style={{ minHeight: 80 }} />
       </label>
       <div className="row2">
         <label className="field">
@@ -110,8 +113,9 @@ function Composer({ onSent, toast, users, preset, stats }) {
           <input type="datetime-local" value={toLocalInput(n.until)} onChange={(e) => setN({ ...n, until: fromLocalInput(e.target.value) })} />
         </label>
       </div>
-      <Switch label="ارسال به‌صورت اعلان روی دستگاه‌ها (Push)" checked={n.push} onChange={(v) => setN({ ...n, push: v })} />
-      {n.push && (
+      <p className="muted">اعلان حداکثر تا ۳۰ روز پس از ارسال نگهداری می‌شود؛ می‌توانید انقضای زودتری تعیین کنید.</p>
+      {!editing && <Switch label="ارسال به‌صورت اعلان روی دستگاه‌ها (Push)" checked={n.push} onChange={(v) => setN({ ...n, push: v })} />}
+      {!editing && n.push && (
         <div className="devpick" role="group" aria-label="دستگاه‌های گیرنده">
           {Object.entries(DEVICE_LABEL).map(([k, v]) => (
             <button type="button" key={k} className={`chip ${n.devices.includes(k) ? 'chip--on' : ''}`} aria-pressed={n.devices.includes(k)} onClick={() => toggleDevice(k)}>
@@ -121,20 +125,27 @@ function Composer({ onSent, toast, users, preset, stats }) {
           ))}
         </div>
       )}
-      <button className="btn btn--dark btn--block" disabled={busy || !n.title.trim() || (n.push && !n.devices.length)}>
+      <button className="btn btn--dark btn--block" disabled={busy || !n.title.trim() || (!editing && n.push && !n.devices.length)}>
         <Icon name="megaphone" size={16} />
-        {busy ? 'در حال ارسال…' : 'ارسال اعلان'}
+        {busy ? 'در حال ذخیره…' : editing ? 'ذخیره اصلاحات' : 'ارسال اعلان'}
       </button>
+      {onCancel && <button type="button" className="btn btn--light btn--block" disabled={busy} onClick={onCancel}>انصراف</button>}
     </form>
   )
 }
 
 export function AdminNotify({ toast, admin }) {
-  const { data, reload } = useApi('notifications?manage=1', 'admin')
+  const { data, loading, error, reload } = useApi('notifications?manage=1', 'admin')
+  const [edit, setEdit] = useState(null)
+  const [q, setQ] = useState('')
+  const [filter, setFilter] = useState('all')
   const users = useApi('users', 'admin', { enabled: can(admin.role, 'users') })
   const stats = useApi('push/stats', 'admin')
-  const list = data?.items || []
-  const audLabel = (a) => ({ all: 'همه', users: 'مشتریان', admins: 'مدیران' })[a] || 'یک کاربر'
+  const audLabel = (a) => {
+    const user = users.data?.items?.find((u) => `user:${u.id}` === a)
+    return ({ all: 'همه', users: 'مشتریان', admins: 'مدیران' })[a] || (user ? `${user.firstName} ${user.lastName} · ${user.phone}` : 'گیرندهٔ اختصاصی')
+  }
+  const list = (data?.items || []).filter((n) => (filter === 'all' || (filter === 'direct' ? /^(user|admin):/.test(n.audience) : !/^(user|admin):/.test(n.audience))) && `${n.title} ${n.body} ${audLabel(n.audience)}`.toLowerCase().includes(q.trim().toLowerCase()))
 
   return (
     <>
@@ -153,8 +164,15 @@ export function AdminNotify({ toast, admin }) {
           <h3 className="display">اعلان‌های ارسال‌شده</h3>
           <span className="num">{toFa(list.length)}</span>
         </div>
+        <div className="toolbar">
+          <div className="search"><Icon name="search" size={16} /><input aria-label="جست‌وجوی اعلان" placeholder="عنوان، متن یا گیرنده…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+          <select aria-label="فیلتر گیرنده" value={filter} onChange={(e) => setFilter(e.target.value)}><option value="all">همهٔ اعلان‌ها</option><option value="direct">اختصاصی</option><option value="group">گروهی</option></select>
+          <button className="iconbtn" onClick={reload} aria-label="تازه‌سازی اعلان‌ها"><Icon name="refresh" size={17} /></button>
+        </div>
+        {error && <p className="field__err" role="alert">{error.message}</p>}
+        {loading && !data && <SkeletonRows count={3} />}
         {list.length === 0 ? (
-          <p className="muted">هنوز اعلانی ارسال نشده.</p>
+          <p className="muted">اعلانی در این فهرست نیست. اعلان‌های منقضی یا قدیمی‌تر از ۳۰ روز پاک می‌شوند.</p>
         ) : (
           list.map((n) => (
             <div className="row-item" key={n.id}>
@@ -163,23 +181,25 @@ export function AdminNotify({ toast, admin }) {
               </span>
               <div className="row-item__main">
                 <b>{n.title}</b>
+                <p className="notif-preview">{n.body}</p>
                 <span>
                   {fmtWhen(n.createdAt)} · {audLabel(n.audience)}
                   {n.until ? ` · تا ${fmtDay(n.until)}` : ''}
                   {n.pushed?.targets ? ` · Push به ${toFa(n.pushed.sent)} دستگاه` : ''}
+                  {n.updatedAt ? ' · ویرایش‌شده' : ''}
                 </span>
               </div>
-              <button
-                className="iconbtn iconbtn--sm"
-                onClick={() => run(() => api(`notifications/${n.id}`, { method: 'DELETE', as: 'admin' }), toast, 'حذف شد').then(reload)}
-                aria-label="حذف"
-              >
-                <Icon name="trash" size={15} />
-              </button>
+              <div className="notif-manage-actions">
+                <button className="btn btn--light btn--sm" onClick={() => setEdit(n)}><Icon name="edit" size={15} />ویرایش</button>
+                <ConfirmButton label="حذف" block={false} question="اعلان از مرکز اعلان همهٔ گیرنده‌ها حذف شود؟" onConfirm={() => run(() => api(`notifications/${n.id}`, { method: 'DELETE', as: 'admin' }), toast, 'اعلان حذف شد').then((ok) => { if (ok) { reload(); window.dispatchEvent(new Event('petnode:notifications')) } })} />
+              </div>
             </div>
           ))
         )}
       </div>
+      <Sheet open={Boolean(edit)} onClose={() => setEdit(null)} title="اصلاح اعلان">
+        {edit && <div className="sheet__scroll"><Composer key={edit.id} preset={edit} users={users.data?.items} toast={toast} onCancel={() => setEdit(null)} onSent={() => { setEdit(null); reload() }} /></div>}
+      </Sheet>
     </>
   )
 }
@@ -188,7 +208,17 @@ export function AdminNotify({ toast, admin }) {
 function UserDetail({ user, onClose, onChanged, toast, canNotify }) {
   const [pw, setPw] = useState('')
   const [notify, setNotify] = useState(false)
-  const patch = (body, ok) => run(() => api(`users/${user.id}`, { method: 'PATCH', body, as: 'admin' }), toast, ok).then((r) => r && onChanged())
+  const [form, setForm] = useState(user)
+  const [busy, setBusy] = useState(false)
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
+  const patch = async (body, message) => {
+    if (busy) return false
+    setBusy(true)
+    const ok = await run(() => api(`users/${user.id}`, { method: 'PATCH', body, as: 'admin' }), toast, message)
+    setBusy(false)
+    if (ok) onChanged()
+    return ok
+  }
 
   return (
     <>
@@ -223,6 +253,22 @@ function UserDetail({ user, onClose, onChanged, toast, canNotify }) {
           </a>
         </div>
 
+        <form className="panel" onSubmit={async (e) => {
+          e.preventDefault()
+          const { firstName, lastName, phone, company, city, email, addresses, defaultAddressId } = form
+          await patch({ firstName, lastName, phone, company, city, email, addresses, defaultAddressId }, 'اطلاعات مشتری ذخیره شد')
+        }}>
+          <h3>ویرایش اطلاعات مشتری</h3>
+          <div className="row2">{[['firstName', 'نام'], ['lastName', 'نام خانوادگی'], ['phone', 'شماره موبایل'], ['company', 'فروشگاه / شرکت'], ['city', 'شهر'], ['email', 'ایمیل']].map(([key, label]) => <label className="field" key={key}><span>{label}</span><input value={form[key] || ''} onChange={set(key)} required={['firstName', 'lastName', 'phone'].includes(key)} type={key === 'email' ? 'email' : 'text'} inputMode={key === 'phone' ? 'tel' : undefined} maxLength={key === 'email' ? 120 : 80} /></label>)}</div>
+          <p className="muted">تغییر شماره، نشست‌های قبلی مشتری را می‌بندد. مشخصات سفارش‌های قبلی حفظ می‌شود.</p>
+          {form.addresses?.map((a, index) => <fieldset className="box" key={a.id}>
+            <legend>{a.label || 'نشانی'}</legend>
+            {['label', 'text', 'plate', 'floor', 'unit', 'note'].map((key) => <label className="field" key={key}><span>{{ label: 'عنوان نشانی', text: 'نشانی کامل', plate: 'پلاک', floor: 'طبقه', unit: 'واحد', note: 'توضیح تحویل' }[key]}</span><input value={a[key] || ''} onChange={(e) => setForm({ ...form, addresses: form.addresses.map((x, i) => i === index ? { ...x, [key]: e.target.value } : x) })} required={key === 'text'} /></label>)}
+            <button type="button" className="btn btn--light btn--sm" onClick={() => setForm({ ...form, addresses: form.addresses.filter((x) => x.id !== a.id), defaultAddressId: form.defaultAddressId === a.id ? null : form.defaultAddressId })}>حذف این نشانی از فرم</button>
+          </fieldset>)}
+          <button className="btn btn--dark btn--block" disabled={busy}>{busy ? 'در حال ذخیره…' : 'ذخیره اطلاعات مشتری'}</button>
+        </form>
+
         {user.addresses?.length > 0 && (
           <>
             <div className="steplabel" data-stagger>
@@ -249,11 +295,11 @@ function UserDetail({ user, onClose, onChanged, toast, canNotify }) {
         <div data-stagger>
           <Switch label="حساب مسدود است" checked={Boolean(user.blocked)} onChange={(v) => patch({ blocked: v }, v ? 'حساب مسدود شد' : 'حساب آزاد شد')} />
           <div className="coupon" style={{ marginTop: 10 }}>
-            <input value={pw} onChange={(e) => setPw(e.target.value)} placeholder="رمز تازه برای مشتری (حداقل ۶)" className="ltr" />
+            <input type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="رمز تازه برای مشتری (حداقل ۶)" className="ltr" />
             <button
               className="btn btn--light btn--sm"
-              disabled={pw.length < 6}
-              onClick={() => patch({ password: pw }, 'رمز تازه تنظیم شد؛ آن را به مشتری بگویید').then(() => setPw(''))}
+              disabled={busy || pw.length < 6}
+              onClick={() => patch({ password: pw }, 'رمز تازه تنظیم شد؛ آن را به مشتری بگویید').then((ok) => ok && setPw(''))}
             >
               تنظیم رمز
             </button>
@@ -272,6 +318,10 @@ function UserDetail({ user, onClose, onChanged, toast, canNotify }) {
             )}
           </div>
         )}
+        <div className="panel" style={{ marginTop: 16 }}>
+          <p className="muted">با حذف حساب، امکان ورود مشتری و اعلان‌های اختصاصی او حذف می‌شود. سفارش‌ها و فاکتورهای قبلی باقی می‌مانند.</p>
+          <ConfirmButton label="حذف حساب مشتری" question={`حساب ${user.firstName} ${user.lastName} حذف شود؟ این کار قابل بازگردانی نیست.`} onConfirm={() => run(() => api(`users/${user.id}`, { method: 'DELETE', as: 'admin' }), toast, 'حساب مشتری حذف شد').then((ok) => { if (ok) { onChanged(); onClose() } })} />
+        </div>
       </div>
       <div className="sheet__foot">
         <button className="btn btn--dark" onClick={onClose}>
@@ -359,15 +409,22 @@ const roleHelp = {
 function AdminEditor({ item, me, onClose, onChanged, toast }) {
   const isNew = !item.id
   const [a, setA] = useState({ username: '', name: '', phone: '', role: 'editor', password: '', active: true, ...item })
+  const [busy, setBusy] = useState(false)
   const set = (k) => (e) => setA({ ...a, [k]: e.target.value })
 
   const save = async () => {
-    const body = isNew ? a : { name: a.name, phone: a.phone || '', role: a.role, active: a.active, ...(a.password ? { password: a.password } : {}) }
+    if (busy) return
+    setBusy(true)
+    const body = isNew ? a : { username: a.username, name: a.name, phone: a.phone || '', role: a.role, active: a.active, ...(a.password ? { password: a.password } : {}) }
     const ok = await run(
-      () => api(isNew ? 'admins' : `admins/${a.id}`, { method: isNew ? 'POST' : 'PATCH', body, as: 'admin' }),
+      async () => {
+        const result = await api(isNew ? 'admins' : `admins/${a.id}`, { method: isNew ? 'POST' : 'PATCH', body, as: 'admin' })
+        if (result.token) setSession('admin', result)
+      },
       toast,
       isNew ? 'مدیر ساخته شد' : 'ذخیره شد',
     )
+    setBusy(false)
     if (ok) {
       onChanged()
       onClose()
@@ -380,7 +437,7 @@ function AdminEditor({ item, me, onClose, onChanged, toast }) {
         <div className="row2" data-stagger>
           <label className="field">
             <span>نام کاربری</span>
-            <input value={a.username} onChange={set('username')} disabled={!isNew} className="ltr" autoCapitalize="none" />
+            <input value={a.username} onChange={set('username')} className="ltr" autoCapitalize="none" maxLength={32} />
           </label>
           <label className="field">
             <span>نام نمایشی</span>
@@ -406,7 +463,7 @@ function AdminEditor({ item, me, onClose, onChanged, toast }) {
         </fieldset>
         <label className="field" data-stagger>
           <span>{isNew ? 'رمز عبور' : 'رمز تازه (خالی = بدون تغییر)'}</span>
-          <input type="text" value={a.password} onChange={set('password')} className="ltr" placeholder="۸ نویسه، حرف انگلیسی و عدد" autoComplete="new-password" />
+          <input type="password" value={a.password} onChange={set('password')} className="ltr" placeholder="۸ نویسه، حرف انگلیسی و عدد" autoComplete="new-password" />
           <span className="field__hint">با تغییر رمز یا نقش، این مدیر از همهٔ دستگاه‌ها خارج می‌شود.</span>
         </label>
         {!isNew && a.id !== me.id && (
@@ -428,7 +485,7 @@ function AdminEditor({ item, me, onClose, onChanged, toast }) {
         <button className="btn btn--light" onClick={onClose}>
           انصراف
         </button>
-        <button className="btn btn--dark" onClick={save}>
+        <button className="btn btn--dark" onClick={save} disabled={busy || !a.username.trim()}>
           <Icon name="check" size={17} />
           {isNew ? 'ساخت مدیر' : 'ذخیره'}
         </button>

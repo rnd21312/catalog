@@ -529,7 +529,7 @@ function AdminNotifSheet({ notifs, onLink }) {
   return (
     <div className="sheet__scroll">
       <PushToggle />
-      <NotifList items={notifs.items} seen={seen} onLink={onLink} />
+      <NotifList items={notifs.items} seen={seen} onLink={onLink} onDismiss={notifs.dismiss} onRestore={notifs.restore} />
     </div>
   )
 }

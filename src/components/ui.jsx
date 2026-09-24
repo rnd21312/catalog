@@ -379,6 +379,15 @@ export function RichText({ text = '' }) {
    confirm() در وب‌ویوی PWA بلاک می‌شود */
 export function ConfirmButton({ label, question, onConfirm, small = true, block = true }) {
   const [ask, setAsk] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const pending = useRef(false)
+  const confirm = async () => {
+    if (pending.current) return
+    pending.current = true
+    setBusy(true)
+    try { await onConfirm() }
+    finally { pending.current = false; setBusy(false) }
+  }
   if (!ask)
     return (
       <button type="button" className={`btn btn--danger ${small ? 'btn--sm' : ''} ${block ? 'btn--block' : ''}`} onClick={() => setAsk(true)}>
@@ -390,10 +399,10 @@ export function ConfirmButton({ label, question, onConfirm, small = true, block 
     <div className="confirm">
       <p>{question}</p>
       <div>
-        <button type="button" className="btn btn--danger btn--sm" onClick={onConfirm}>
-          بله
+        <button type="button" className="btn btn--danger btn--sm" onClick={confirm} disabled={busy}>
+          {busy ? 'در حال انجام…' : 'بله'}
         </button>
-        <button type="button" className="btn btn--light btn--sm" onClick={() => setAsk(false)}>
+        <button type="button" className="btn btn--light btn--sm" onClick={() => setAsk(false)} disabled={busy}>
           انصراف
         </button>
       </div>
@@ -414,4 +423,3 @@ export function PriceTag({ product, currency, big }) {
     </span>
   )
 }
-

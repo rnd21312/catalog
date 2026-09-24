@@ -450,14 +450,17 @@ async function updateAdmin(ctx) {
   const next = { ...a }
   let revoke = false
 
+  if (b.username !== undefined) {
+    next.username = str(b.username, 32).toLowerCase()
+    if (!/^[a-z0-9_.-]{3,32}$/.test(next.username)) fail(400, 'نام کاربری باید ۳ تا ۳۲ حرف انگلیسی، عدد، نقطه، خط تیره یا زیرخط باشد')
+    if (next.username !== a.username) revoke = true
+  }
+
   if (b.name !== undefined) next.name = str(b.name, 60) || a.username
   if (b.phone !== undefined) {
     const phone = adminPhone(b.phone)
-    if (phone !== (a.phone || '')) {
-      if (phone && !(await kv.hsetnx(K.adminByPhone, phone, a.id))) fail(409, 'این شماره برای مدیر دیگری ثبت شده است')
-      if (a.phone) await kv.hdel(K.adminByPhone, a.phone)
-      next.phone = phone
-    }
+    next.phone = phone
+    if (phone !== (a.phone || '')) revoke = true
   }
   if (b.role !== undefined && b.role !== a.role) {
     if (!ROLES[b.role]) fail(400, 'نقش نامعتبر است')
@@ -479,9 +482,19 @@ async function updateAdmin(ctx) {
   if (losesOwner && (await activeOwners()).length <= 1) fail(400, 'حداقل یک مالک فعال باید بماند')
   if (a.id === me.id && next.active === false) fail(400, 'نمی‌توانید حساب خودتان را غیرفعال کنید')
 
+  // اعتبارسنجی کامل پیش از تغییر ایندکس‌های ورود؛ تعارض شماره نباید نام را رزرو نگه دارد.
+  const renamed = next.username !== a.username
+  const rephoned = next.phone !== a.phone
+  if (renamed && !(await kv.hsetnx(K.adminByName, next.username, a.id))) fail(409, 'نام کاربری قبلاً ثبت شده است')
+  if (rephoned && next.phone && !(await kv.hsetnx(K.adminByPhone, next.phone, a.id))) {
+    if (renamed) await kv.hdel(K.adminByName, next.username)
+    fail(409, 'این شماره برای مدیر دیگری ثبت شده است')
+  }
   if (revoke) next.tv = (a.tv || 0) + 1
   await kv.hset(K.admins, a.id, next)
-  return { admin: pub(next) }
+  if (renamed) await kv.hdel(K.adminByName, a.username)
+  if (rephoned && a.phone) await kv.hdel(K.adminByPhone, a.phone)
+  return a.id === me.id ? adminSession(next, ctx) : { admin: pub(next) }
 }
 
 async function deleteAdmin(ctx) {
@@ -493,6 +506,8 @@ async function deleteAdmin(ctx) {
   await kv.hdel(K.admins, a.id)
   await kv.hdel(K.adminByName, a.username)
   if (a.phone) await kv.hdel(K.adminByPhone, a.phone)
+  await removeAccountNotifications('admin', a.id)
+  await push.unlinkAccount('admin', a.id)
   return { ok: true }
 }
 
@@ -647,15 +662,41 @@ async function updateUser(ctx) {
   const u = (await kv.hget(K.users, ctx.params.id)) || fail(404, 'کاربر پیدا نشد')
   const b = ctx.body || {}
   const next = { ...u }
+  for (const k of ['firstName', 'lastName', 'company', 'city']) if (b[k] !== undefined) next[k] = str(b[k], 80)
+  if (!next.firstName || !next.lastName) fail(400, 'نام و نام خانوادگی خالی نباشد')
+  if (b.email !== undefined) {
+    next.email = str(b.email, 120)
+    if (next.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next.email)) fail(400, 'ایمیل معتبر نیست')
+  }
+  if (b.phone !== undefined) {
+    next.phone = normalizePhone(b.phone)
+    if (!phoneValid(next.phone)) fail(400, 'شماره موبایل معتبر نیست')
+  }
+  if (b.addresses !== undefined) next.addresses = arr(b.addresses).slice(0, 10).map(cleanAddress)
+  if (b.defaultAddressId !== undefined) next.defaultAddressId = b.defaultAddressId
+  if (!next.addresses.some((a) => a.id === next.defaultAddressId)) next.defaultAddressId = null
   if (b.blocked !== undefined) next.blocked = Boolean(b.blocked)
   if (b.password) {
     next.hash = await hashPassword(strongEnough(b.password, false))
     next.fails = 0
     next.lockUntil = 0
   }
-  if (b.blocked !== undefined || b.password) next.tv = (u.tv || 0) + 1
+  if (b.blocked !== undefined || b.password || next.phone !== u.phone) next.tv = (u.tv || 0) + 1
+  if (next.phone !== u.phone && !(await kv.hsetnx(K.userByPhone, next.phone, u.id))) fail(409, 'این شماره برای مشتری دیگری ثبت شده است')
   await kv.hset(K.users, u.id, next)
+  if (next.phone !== u.phone) await kv.hdel(K.userByPhone, u.phone)
   return { user: pub(next) }
+}
+
+async function deleteUser(ctx) {
+  needAdmin(ctx, 'users')
+  const u = (await kv.hget(K.users, ctx.params.id)) || fail(404, 'مشتری پیدا نشد')
+  await kv.hdel(K.users, u.id)
+  await kv.hdel(K.userByPhone, u.phone)
+  await removeAccountNotifications('user', u.id)
+  await push.unlinkAccount('user', u.id)
+  // سفارش‌ها و مشخصات ثبت‌شده روی فاکتور برای سوابق فروش حفظ می‌شوند.
+  return { ok: true }
 }
 
 /* ================================================================ سفارش‌ها */
@@ -712,6 +753,7 @@ async function createOrder(ctx) {
   const customer = {
     firstName: str(c.firstName || ctx.user?.firstName, 40),
     lastName: str(c.lastName || ctx.user?.lastName, 40),
+    company: str(ctx.user?.company || c.company, 80),
     phone,
   }
   if (!customer.firstName || !customer.lastName) fail(400, 'نام و نام خانوادگی را وارد کنید')
@@ -748,6 +790,8 @@ async function createOrder(ctx) {
     discount,
     coupon,
     total: subtotal - discount,
+    currency: cat.settings.currency,
+    seller: { storeName: cat.settings.storeName, phone: cat.settings.phone, logo: cat.settings.logo, tagline: cat.settings.tagline },
     note: str(b.note, 500),
     history: [{ status: 'new', at: now, by: 'customer' }],
   }
@@ -902,6 +946,7 @@ async function notify(n, { push: doPush = true, devices } = {}) {
     until: Number(n.until) || null,
   }
   await kv.hset(K.notifs, item.id, item)
+  await pruneNotifications()
   if (doPush) {
     try {
       item.pushed = await push.pushTo(item, { devices })
@@ -920,33 +965,99 @@ const audiencesOf = (ctx) => {
   return a
 }
 
+const NOTIF_LIFETIME = 30 * 24 * 60 * 60 * 1000
+const expiresAt = (n) => Math.min(n.createdAt + NOTIF_LIFETIME, n.until || Infinity)
+const dismissalKey = (kind, id) => `${K.notifs}:dismissed:${kind}:${id}`
+const personalKey = (ctx) => {
+  if (ctx.user) return dismissalKey('user', ctx.user.id)
+  if (ctx.admin) return dismissalKey('admin', ctx.admin.id)
+  fail(401, 'برای مدیریت اعلان‌ها وارد شوید')
+}
+
+async function pruneNotifications() {
+  const all = (await kv.hvals(K.notifs)).sort((a, b) => b.createdAt - a.createdAt)
+  const active = all.filter((n) => expiresAt(n) > Date.now()).slice(0, 400)
+  const keep = new Set(active.map((n) => n.id))
+  for (const n of all) if (!keep.has(n.id)) await kv.hdel(K.notifs, n.id)
+  return active
+}
+
+async function removeAccountNotifications(kind, id) {
+  for (const n of await kv.hvals(K.notifs)) if (n.audience === `${kind}:${id}`) await kv.hdel(K.notifs, n.id)
+  const key = dismissalKey(kind, id)
+  for (const n of await kv.hvals(key)) await kv.hdel(key, n.id)
+}
+
+async function dismissedIds(ctx) {
+  if (!ctx.user && !ctx.admin) return new Set()
+  const key = personalKey(ctx)
+  const ids = new Set()
+  for (const n of await kv.hvals(key)) {
+    if (n.until <= Date.now()) await kv.hdel(key, n.id)
+    else ids.add(n.id)
+  }
+  return ids
+}
+
 async function listNotifs(ctx) {
-  const all = await kv.hvals(K.notifs)
+  if (ctx.query.manage) needAdmin(ctx, 'notify')
+  const all = await pruneNotifications()
   if (ctx.query.manage) {
-    needAdmin(ctx, 'notify')
-    return { items: all.filter((n) => !/^(user|admin):/.test(n.audience)).sort((x, y) => y.createdAt - x.createdAt).slice(0, 200) }
+    return { items: all }
   }
   const aud = audiencesOf(ctx)
   const now = Date.now()
+  const dismissed = await dismissedIds(ctx)
   const items = all
-    .filter((n) => aud.includes(n.audience) && (!n.until || n.until > now))
+    .filter((n) => aud.includes(n.audience) && expiresAt(n) > now && !dismissed.has(n.id))
     .sort((x, y) => y.createdAt - x.createdAt)
     .slice(0, 60)
   return { items, seen: (ctx.user || ctx.admin)?.notifSeen || 0 }
 }
 
+async function validateNotif(b) {
+  if (!str(b.title)) fail(400, 'عنوان اعلان را بنویسید')
+  if (!TYPES.includes(b.type || 'info')) fail(400, 'نوع اعلان معتبر نیست')
+  const audience = b.audience || 'all'
+  if (!['all', 'users', 'admins'].includes(audience)) {
+    const m = /^(user|admin):([\w]+)$/.exec(audience)
+    if (!m || !(await kv.hget(m[1] === 'user' ? K.users : K.admins, m[2]))) fail(400, 'گیرنده اعلان پیدا نشد')
+  }
+  if (b.until != null && (!Number.isFinite(Number(b.until)) || Number(b.until) <= Date.now())) fail(400, 'زمان انقضا باید در آینده باشد')
+  const link = str(b.link, 300)
+  if (link && !/^(https?:\/\/|\/(?!\/)|order:|cat:|product:)/.test(link)) fail(400, 'لینک اعلان معتبر نیست')
+  return { title: str(b.title, 120), body: str(b.body, 1000), type: b.type || 'info', audience, link, image: str(b.image, 300), until: Number(b.until) || null }
+}
+
 async function createNotif(ctx) {
   needAdmin(ctx, 'notify')
   const b = ctx.body || {}
-  if (!str(b.title)) fail(400, 'عنوان اعلان را بنویسید')
-  const audience = ['all', 'users', 'admins'].includes(b.audience) || /^user:[\w]+$/.test(b.audience || '') ? b.audience : 'all'
-  const item = await notify({ ...b, audience }, { push: b.push !== false, devices: b.devices })
-
-  // ponytail: هرس ساده — بیش از ۴۰۰ اعلان، قدیمی‌ترها پاک می‌شوند
-  const all = await kv.hvals(K.notifs)
-  if (all.length > 400)
-    for (const n of all.sort((x, y) => x.createdAt - y.createdAt).slice(0, all.length - 400)) await kv.hdel(K.notifs, n.id)
+  const item = await notify(await validateNotif(b), { push: b.push !== false, devices: b.devices })
   return { item }
+}
+
+async function updateNotif(ctx) {
+  needAdmin(ctx, 'notify')
+  const old = (await kv.hget(K.notifs, ctx.params.id)) || fail(404, 'اعلان پیدا نشد')
+  if (expiresAt(old) <= Date.now()) fail(400, 'اعلان منقضی شده است؛ اعلان تازه بسازید')
+  if (ctx.body?.audience !== undefined && ctx.body.audience !== old.audience) fail(400, 'گیرنده اعلان ارسال‌شده قابل تغییر نیست')
+  const item = { ...old, ...(await validateNotif({ ...old, ...ctx.body })), updatedAt: Date.now() }
+  await kv.hset(K.notifs, item.id, item)
+  return { item }
+}
+
+async function dismissNotif(ctx) {
+  const key = personalKey(ctx)
+  const n = await kv.hget(K.notifs, ctx.params.id)
+  if (!n || !audiencesOf(ctx).includes(n.audience)) fail(404, 'اعلان پیدا نشد')
+  // تمدید انقضا توسط مدیر نباید اعلان حذف‌شده را به فهرست شخص برگرداند.
+  await kv.hset(key, n.id, { id: n.id, until: n.createdAt + NOTIF_LIFETIME })
+  return { ok: true }
+}
+
+async function restoreNotif(ctx) {
+  await kv.hdel(personalKey(ctx), ctx.params.id)
+  return { ok: true }
 }
 
 async function deleteNotif(ctx) {
@@ -1018,6 +1129,7 @@ const ROUTES = [
   ['POST', 'me/password', mePassword],
   ['GET', 'users', listUsers],
   ['PATCH', 'users/:id', updateUser],
+  ['DELETE', 'users/:id', deleteUser],
 
   ['GET', 'orders', listOrders],
   ['POST', 'orders', createOrder],
@@ -1032,6 +1144,9 @@ const ROUTES = [
   ['GET', 'notifications', listNotifs],
   ['POST', 'notifications', createNotif],
   ['POST', 'notifications/seen', seenNotifs],
+  ['PATCH', 'notifications/:id', updateNotif],
+  ['POST', 'notifications/:id/dismiss', dismissNotif],
+  ['POST', 'notifications/:id/restore', restoreNotif],
   ['DELETE', 'notifications/:id', deleteNotif],
 ]
 

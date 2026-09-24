@@ -6,6 +6,7 @@ import path from 'node:path'
 
 process.chdir(mkdtempSync(path.join(tmpdir(), 'petnode-')))
 delete process.env.KV_REST_API_URL
+delete process.env.UPSTASH_REDIS_REST_URL
 delete process.env.VERCEL
 const { handle } = await import('./routes.js')
 
@@ -207,6 +208,106 @@ assert.equal(got.status, 200)
   assert.equal((await call('GET', 'push/stats', null, null)).status, 401)
   await call('POST', 'push/unsubscribe', { endpoint: sub.endpoint })
   assert.equal((await call('GET', 'push/stats', null, owner)).data.total, 0)
+}
+
+/* --- ویرایش / حذف مشتری و مدیر، حفظ سوابق و ابطال نشست --- */
+{
+  const a = (await call('POST', 'auth/register', { phone: '09361111111', password: 'customer123', firstName: 'مینا', lastName: 'احمدی' })).data
+  const b = (await call('POST', 'auth/register', { phone: '09362222222', password: 'customer123', firstName: 'رضا', lastName: 'کریمی' })).data
+  const uid = a.user.id
+  const endpoint = `users/${uid}`
+  assert.equal((await call('PATCH', endpoint, { firstName: 'هک' }, b.token)).status, 401)
+  assert.equal((await call('DELETE', endpoint, null, b.token)).status, 401)
+  assert.equal((await call('PATCH', endpoint, { firstName: '' }, owner)).status, 400)
+  assert.equal((await call('PATCH', endpoint, { email: 'invalid' }, owner)).status, 400)
+  assert.equal((await call('PATCH', endpoint, { phone: b.user.phone }, owner)).status, 409)
+  const edited = await call('PATCH', endpoint, { firstName: 'مریم', company: 'پت شاپ', city: 'تهران', email: 'test@example.com', addresses: [{ id: 'addr1', text: 'خیابان یک', ...address }], defaultAddressId: 'addr1' }, owner)
+  assert.equal(edited.data.user.firstName, 'مریم')
+  assert.equal(edited.data.user.hash, undefined)
+  assert.equal(edited.data.user.defaultAddressId, 'addr1')
+  const sale = await call('POST', 'orders', { items: [{ id: cat.products[1].id, qty: 1 }], address, acceptTerms: true }, a.token)
+  assert.equal(sale.status, 200)
+  assert.equal(sale.data.order.currency, cat.settings.currency)
+  assert.equal(sale.data.order.seller.storeName, cat.settings.storeName)
+  await call('PATCH', endpoint, { phone: '۰۹۳۶۳۳۳۳۳۳۳' }, owner)
+  assert.equal((await call('GET', 'me', null, a.token)).status, 401)
+  assert.equal((await call('POST', 'auth/login', { phone: '09361111111', password: 'customer123' })).status, 401)
+  const login = await call('POST', 'auth/login', { phone: '09363333333', password: 'customer123' })
+  assert.equal(login.status, 200)
+  const direct = await call('POST', 'notifications', { title: 'اختصاصی حذف', audience: `user:${uid}`, push: false }, owner)
+  const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/deleted-account', keys: { p256dh: 'k'.repeat(20), auth: 'a'.repeat(10) } }
+  await call('POST', 'push/subscribe', { subscription }, login.data.token)
+  assert.equal((await call('DELETE', endpoint, null, owner)).status, 200)
+  assert.equal((await call('GET', 'push/stats', null, owner)).data.users, 0, 'اشتراک دستگاه به حساب حذف‌شده متصل نماند')
+  await call('POST', 'push/unsubscribe', { endpoint: subscription.endpoint })
+  assert.equal((await call('GET', 'me', null, login.data.token)).status, 401)
+  assert.equal((await call('GET', 'orders', null, owner)).data.items.find((o) => o.id === sale.data.order.id).customer.firstName, 'مریم')
+  assert.ok(!(await call('GET', 'notifications?manage=1', null, owner)).data.items.some((n) => n.id === direct.data.item.id))
+  assert.equal((await call('POST', 'auth/register', { phone: '09363333333', password: 'customer123', firstName: 'حساب', lastName: 'جدید' })).status, 200)
+
+  const manager = (await call('POST', 'admins', { username: 'change_me', password: 'secret123', phone: '09364444444', role: 'manager' }, owner)).data.admin
+  const token = (await call('POST', 'auth/admin/login', { username: manager.username, password: 'secret123' })).data.token
+  assert.equal((await call('DELETE', `admins/${manager.id}`, null, token)).status, 403)
+  // شکست اعتبارسنجی نباید ایندکس شماره را تغییر دهد.
+  assert.equal((await call('PATCH', `admins/${manager.id}`, { phone: '09365555555', role: 'invalid' }, owner)).status, 400)
+  assert.equal((await call('POST', 'auth/admin/login', { username: '09364444444', password: 'secret123' })).status, 200)
+  assert.equal((await call('PATCH', `admins/${manager.id}`, { username: 'renamed', phone: '09365555555' }, owner)).status, 200)
+  assert.equal((await call('GET', 'auth/admin/me', null, token)).status, 401)
+  assert.equal((await call('POST', 'auth/admin/login', { username: 'change_me', password: 'secret123' })).status, 401)
+  const renamed = await call('POST', 'auth/admin/login', { username: 'renamed', password: 'secret123' })
+  assert.equal(renamed.status, 200)
+  assert.equal((await call('DELETE', `admins/${manager.id}`, null, owner)).status, 200)
+  assert.equal((await call('GET', 'auth/admin/me', null, renamed.data.token)).status, 401)
+  assert.equal((await call('DELETE', `admins/${setup.data.admin.id}`, null, owner)).status, 400)
+}
+
+/* --- اعلان اختصاصی، اصلاح بدون ارسال تکراری، حذف شخصی و انقضا --- */
+{
+  const a = (await call('POST', 'auth/register', { phone: '09366666666', password: 'customer123', firstName: 'یک', lastName: 'کاربر' })).data
+  const b = (await call('POST', 'auth/register', { phone: '09367777777', password: 'customer123', firstName: 'دو', lastName: 'کاربر' })).data
+  const direct = (await call('POST', 'notifications', { title: 'عنوان اشتباه', body: 'متن اولیه', audience: `user:${a.user.id}`, push: false }, owner)).data.item
+  assert.ok((await call('GET', 'notifications?manage=1', null, owner)).data.items.some((n) => n.id === direct.id))
+  assert.equal((await call('GET', 'notifications?manage=1', null, a.token)).status, 401)
+  assert.ok(!(await call('GET', 'notifications', null, b.token)).data.items.some((n) => n.id === direct.id))
+  assert.equal((await call('PATCH', `notifications/${direct.id}`, { title: 'غیرمجاز' }, a.token)).status, 401)
+  assert.equal((await call('POST', `notifications/${direct.id}/dismiss`, {}, b.token)).status, 404)
+  assert.equal((await call('POST', `notifications/${direct.id}/dismiss`, {})).status, 401)
+  assert.equal((await call('PATCH', `notifications/${direct.id}`, { title: '' }, owner)).status, 400)
+  assert.equal((await call('PATCH', `notifications/${direct.id}`, { audience: 'all' }, owner)).status, 400)
+  assert.equal((await call('PATCH', `notifications/${direct.id}`, { link: 'javascript:alert(1)' }, owner)).status, 400)
+  const changed = (await call('PATCH', `notifications/${direct.id}`, { title: 'عنوان صحیح', body: 'متن اصلاح‌شده' }, owner)).data.item
+  assert.equal(changed.id, direct.id)
+  assert.equal(changed.createdAt, direct.createdAt)
+  assert.ok(changed.updatedAt)
+  assert.equal((await call('GET', 'notifications', null, a.token)).data.items.find((n) => n.id === direct.id).body, 'متن اصلاح‌شده')
+  const shared = (await call('POST', 'notifications', { title: 'همگانی', audience: 'all', push: false }, owner)).data.item
+  await call('POST', `notifications/${shared.id}/dismiss`, {}, a.token)
+  assert.ok(!(await call('GET', 'notifications', null, a.token)).data.items.some((n) => n.id === shared.id))
+  assert.ok((await call('GET', 'notifications', null, b.token)).data.items.some((n) => n.id === shared.id))
+  await call('PATCH', `notifications/${shared.id}`, { title: 'اصلاح‌شده همگانی' }, owner)
+  assert.ok(!(await call('GET', 'notifications', null, a.token)).data.items.some((n) => n.id === shared.id), 'ویرایش، اعلان حذف‌شده را برنمی‌گرداند')
+  await call('POST', `notifications/${shared.id}/restore`, {}, a.token)
+  assert.ok((await call('GET', 'notifications', null, a.token)).data.items.some((n) => n.id === shared.id))
+  assert.equal((await call('DELETE', `notifications/${shared.id}`, null, a.token)).status, 401)
+  await call('DELETE', `notifications/${shared.id}`, null, owner)
+  assert.ok(!(await call('GET', 'notifications', null, b.token)).data.items.some((n) => n.id === shared.id))
+  assert.equal((await call('POST', 'notifications', { title: 'نامعتبر', audience: 'user:missing', push: false }, owner)).status, 400)
+  const { kv } = await import('./kv.js')
+  await kv.hset('petnode:notifs', 'old', { ...direct, id: 'old', createdAt: Date.now() - 31 * 86400000 })
+  await kv.hset('petnode:notifs', 'expired', { ...direct, id: 'expired', until: Date.now() - 1 })
+  const list = (await call('GET', 'notifications', null, a.token)).data.items
+  assert.ok(!list.some((n) => ['old', 'expired'].includes(n.id)))
+  assert.equal(await kv.hget('petnode:notifs', 'old'), null, 'اعلان قدیمی از دیتابیس هم حذف می‌شود')
+  assert.equal(await kv.hget('petnode:notifs', 'expired'), null)
+}
+
+/* مالک می‌تواند شناسهٔ خودش را اصلاح کند و نشست جاری معتبر بماند. */
+{
+  const changed = await call('PATCH', `admins/${setup.data.admin.id}`, { username: 'new_boss', name: 'مالک جدید' }, owner)
+  assert.equal(changed.status, 200)
+  assert.ok(changed.data.token)
+  assert.equal((await call('GET', 'auth/admin/me', null, owner)).status, 401)
+  assert.equal((await call('GET', 'auth/admin/me', null, changed.data.token)).data.admin.username, 'new_boss')
 }
 
 console.log('api: همه بررسی‌ها گذشت ✓')

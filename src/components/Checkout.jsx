@@ -5,6 +5,7 @@ import { price, toFa } from '../lib/format.js'
 import { finalPrice, normalizePhone, phoneValid } from '../lib/shared.js'
 import AddressForm, { addressLine, emptyAddress } from './AddressForm.jsx'
 import { Icon } from './ui.jsx'
+import InvoiceButton from './Invoice.jsx'
 
 /* تسویه: مشتری واردشده مشخصات و نشانی ذخیره‌شده‌اش را انتخاب می‌کند؛
    مهمان فرم را پر می‌کند. قیمت و تخفیف نهایی را سرور حساب می‌کند. */
@@ -126,6 +127,7 @@ export default function Checkout({ lines, catalog, onDone, toast }) {
                 با ساختن حساب کاربری، سفارش‌های بعدی را سریع‌تر ثبت و وضعیتشان را پیگیری کنید.
               </p>
             )}
+            <InvoiceButton order={placed} settings={settings} />
           </div>
         </div>
         <div className="sheet__foot">

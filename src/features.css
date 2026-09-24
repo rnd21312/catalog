@@ -857,3 +857,86 @@ code { font-family: ui-monospace, monospace; font-size: 11px; background: var(--
 
 /* PDF: لینک «فهرست مطالب» در پانویس هر صفحه */
 .pdf-foot__toc { color: var(--pa); font-weight: 700; }
+
+/* حذف شخصی اعلان با حرکت در هر دو جهت؛ پیمایش عمودی آزاد می‌ماند. */
+.notif-swipe { position: relative; overflow: hidden; border-radius: 16px; background: var(--accent-soft); }
+.notif-swipe .notif { position: relative; margin: 0; background: var(--surface); touch-action: pan-y; transition: transform 140ms ease; }
+.notif-swipe__hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 18px; color: #94294b; }
+.notif-swipe__hint span { font-size: 11px; }
+.notif-swipe .notif__body { min-width: 0; overflow-wrap: anywhere; }
+.notif-swipe .iconbtn { flex: none; }
+.notif-help { margin: 0 0 8px; font-size: 11px; }
+.notif-undo { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.notif-preview { margin: 3px 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.notif-manage-actions { display: flex; gap: 6px; flex-wrap: wrap; flex: 0 0 auto; max-width: 150px; }
+
+/* فاکتور: کاغذ سفید، نوار صورتی برند، اعداد خوانا و فضای مهر واقعی. */
+.invoice-open { margin: 14px 0; }
+.invoice-print { display: none; }
+.invoice { --invoice-ink: #251c20; --invoice-muted: #75666c; --invoice-accent: #e85887; --invoice-tint: #fff0f5; --invoice-line: #eedde4; background: #fff; color: var(--invoice-ink); padding: 24px; border: 1px solid var(--invoice-line); border-top: 6px solid var(--invoice-accent); border-radius: 4px; font-family: var(--font-ui); font-size: 12px; line-height: 1.8; }
+.invoice p { margin: 4px 0; }
+.invoice h1 { margin: 0; font-family: var(--font-display); font-weight: 700; font-size: 30px; line-height: 1.25; }
+.invoice h2 { font-size: 11px; color: var(--invoice-muted); margin: 0 0 6px; font-weight: 500; }
+.invoice__head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 18px; }
+.invoice__brand { display: flex; gap: 12px; align-items: center; min-width: 0; overflow-wrap: anywhere; }
+.invoice__brand p { color: var(--invoice-muted); font-size: 10px; }
+.invoice__logo { width: 56px; max-height: 64px; object-fit: contain; }
+.invoice__eyebrow { display: block; color: #a32c56; font-size: 12px; margin-bottom: 8px; }
+.invoice__qr { flex: none; display: grid; justify-items: center; color: var(--invoice-muted); font-size: 9px; }
+.invoice__qr img { display: block; width: 100px; height: 100px; }
+.invoice__qr-placeholder { display: grid; place-items: center; width: 100px; height: 100px; }
+.invoice__meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 14px; border-block: 1px solid var(--invoice-line); background: var(--invoice-tint); }
+.invoice__meta small { display: block; color: var(--invoice-muted); font-size: 10px; }
+.invoice__meta b { font-size: 12px; }
+.invoice__parties { display: grid; grid-template-columns: 1fr 1.4fr; gap: 24px; padding: 22px 0; }
+.invoice__parties > div { min-width: 0; overflow-wrap: anywhere; }
+.invoice__parties a { display: inline-block; font-size: 10px; }
+.invoice__table-wrap { overflow-x: auto; }
+.invoice__table { width: 100%; border-collapse: collapse; text-align: right; font-size: 11px; }
+.invoice__table caption { text-align: right; font-size: 14px; font-weight: 700; padding: 0 0 10px; }
+.invoice__table caption span { display: block; font-size: 10px; font-weight: 400; color: var(--invoice-muted); }
+.invoice__table th { background: #f7f4f5; font-size: 10px; font-weight: 500; padding: 9px 6px; border-block: 1px solid var(--invoice-line); white-space: nowrap; }
+.invoice__table td { padding: 12px 6px; border-bottom: 1px solid var(--invoice-line); vertical-align: top; }
+.invoice__table td:nth-child(2) { width: 42%; overflow-wrap: anywhere; }
+.invoice__table td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.invoice__table small { display: block; font-size: 9px; color: var(--invoice-muted); }
+.invoice__summary { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 22px; }
+.invoice__notes { overflow-wrap: anywhere; }
+.invoice__notes small { color: var(--invoice-muted); font-size: 10px; }
+.invoice__totals > div { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; font-size: 11px; }
+.invoice__totals .invoice__grand { margin-top: 8px; border-top: 2px solid var(--invoice-accent); padding-top: 12px; align-items: center; }
+.invoice__grand small { display: block; font-size: 9px; color: var(--invoice-muted); }
+.invoice__grand strong { font-size: 21px; }
+.invoice__signatures { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 30px; text-align: center; }
+.invoice__signatures > div { border: 1px dashed #c9bac0; border-radius: 4px; height: 90px; padding: 10px; color: var(--invoice-muted); font-size: 10px; }
+.invoice__foot { display: flex; justify-content: space-between; gap: 12px; margin-top: 22px; padding-top: 10px; border-top: 1px solid var(--invoice-line); font-size: 8px; color: var(--invoice-muted); overflow-wrap: anywhere; }
+.invoice__canceled { color: #94294b; border: 1px solid currentColor; text-align: center; padding: 8px; }
+@media screen and (max-width: 480px) {
+  .invoice { padding: 12px; }
+  .invoice__logo { display: none; }
+  .invoice h1 { font-size: 25px; }
+  .invoice__head { gap: 8px; }
+  .invoice__parties { gap: 12px; }
+  .invoice__table { min-width: 400px; }
+  .invoice__summary { grid-template-columns: 1fr; gap: 16px; }
+  .notif-manage-actions { max-width: 72px; }
+  .notif__top { flex-direction: column; gap: 2px; align-items: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) { .notif-swipe .notif { transition: none; } }
+@media print {
+  @page invoice { size: A4; margin: 12mm; }
+  html, body { height: auto !important; overflow: visible !important; }
+  body > .invoice-print { display: block !important; page: invoice; }
+  .invoice-print { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .invoice-print .invoice { border: 0; border-top: 1.5mm solid #e85887; padding: 5mm 0 0; border-radius: 0; width: 100%; }
+  .invoice-print .invoice__table-wrap { overflow: visible; }
+  .invoice-print .invoice__table { min-width: 0; table-layout: fixed; }
+  .invoice-print .invoice__table th:nth-child(1) { width: 7%; }
+  .invoice-print .invoice__table th:nth-child(2) { width: 40%; }
+  .invoice-print .invoice__table th:nth-child(3) { width: 9%; }
+  .invoice-print .invoice__table th:nth-child(4), .invoice-print .invoice__table th:nth-child(5) { width: 22%; }
+  .invoice-print thead { display: table-header-group; }
+  .invoice-print tr, .invoice__head, .invoice__meta, .invoice__parties, .invoice__summary, .invoice__signatures, .invoice__foot { break-inside: avoid; }
+  .invoice-print .invoice__signatures > div { height: 26mm; }
+  .invoice-print .invoice__qr img { width: 26mm; height: 26mm; }
+}

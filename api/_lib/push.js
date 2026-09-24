@@ -83,6 +83,13 @@ export async function unsubscribe(endpoint) {
   if (endpoint) await kv.hdel(K.push, idOf(String(endpoint)))
 }
 
+export async function unlinkAccount(kind, id) {
+  const field = kind === 'admin' ? 'adminId' : 'userId'
+  for (const sub of await kv.hvals(K.push)) {
+    if (sub[field] === id) await kv.hset(K.push, sub.id, { ...sub, [field]: null })
+  }
+}
+
 const matches = (s, aud) =>
   aud === 'all' ||
   (aud === 'users' && Boolean(s.userId)) ||

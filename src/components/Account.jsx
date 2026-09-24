@@ -6,6 +6,7 @@ import { ORDER_STATUS, ROLES } from '../lib/shared.js'
 import AddressForm, { addressLine, emptyAddress } from './AddressForm.jsx'
 import { NotifList, PushToggle, fmtWhen } from './Notifications.jsx'
 import { Empty, Icon, Sheet, SkeletonRows } from './ui.jsx'
+import InvoiceButton from './Invoice.jsx'
 
 /* پنل مشتری: ورود/ثبت‌نام، سفارش‌ها، پروفایل، نشانی‌ها، اعلان‌ها و امنیت */
 
@@ -153,6 +154,7 @@ function OrderDetail({ order, settings, onClose, onReorder, onChanged, toast }) 
           <span className={`pill pill--${st.tone}`}>{st.label}</span>
         </div>
 
+        <InvoiceButton order={order} settings={settings} />
         {order.status !== 'canceled' && (
           <ol className="track" data-stagger>
             {steps.map((s, i) => (
@@ -555,7 +557,7 @@ export default function Account({ catalog, toast, onReorder, notifs, onInstall }
         {tab === 'notifs' && (
           <>
             <PushToggle onInstall={onInstall} />
-            <NotifList items={notifs.items} seen={seenAt} />
+            <NotifList items={notifs.items} seen={seenAt} onDismiss={notifs.dismiss} onRestore={notifs.restore} onLink={(link) => link.startsWith('order:') ? go(`/account?order=${encodeURIComponent(link.slice(6))}`) : /^https?:\/\//.test(link) ? window.open(link, '_blank', 'noopener') : link.startsWith('/') && go(link)} />
           </>
         )}
         {tab === 'security' && (

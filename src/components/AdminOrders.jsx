@@ -6,6 +6,7 @@ import { ordersCsv, ordersXlsx } from '../lib/exports.js'
 import { downloadBlob } from '../lib/xlsx.js'
 import { addressLine } from './AddressForm.jsx'
 import { ConfirmButton, Empty, Icon, Sheet, SkeletonRows } from './ui.jsx'
+import InvoiceButton from './Invoice.jsx'
 
 const fmtDate = (ts) => new Intl.DateTimeFormat('fa-IR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(ts))
 const fmtDay = (ts) => new Intl.DateTimeFormat('fa-IR', { dateStyle: 'short' }).format(new Date(ts))
@@ -63,6 +64,7 @@ function OrderDetail({ order, settings, onClose, onChanged, toast }) {
   return (
     <>
       <div className="sheet__scroll">
+        <InvoiceButton order={order} settings={settings} />
         <div className="ordhead" data-stagger>
           <div>
             <div className="eyebrow">کد پیگیری</div>
